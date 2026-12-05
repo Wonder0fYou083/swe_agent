@@ -1,17 +1,21 @@
 """Run the agent on every task in evals/tasks and print the pass rate.
 
-    uv run python -m evals.run                       # every task, claude-haiku-5-5
+    uv run python -m evals.run                       # every task, claude-haiku-5-5, Seatbelt
     uv run python -m evals.run --task toy_median     # one task; repeat --task for more
+    uv run python -m evals.run --sandbox docker      # the same tasks in Docker containers
 
 Each task folder has `repo/` (the code the agent starts from), `task.md` (the prompt) and
 `check/` (hidden tests and the pytest.ini they run under). For every task the runner:
 
 1. copies `repo/` to a temporary folder, then runs `git init` and commits it;
-2. runs the agent there in the sandbox, with fixed budgets;
+2. runs the agent there in the sandbox, with fixed budgets and no approval prompts;
 3. copies `check/` over the workspace, which restores any test the agent edited;
-4. runs the check's tests in the sandbox; the task passes on exit code 0;
-5. writes one JSON line to evals/results/<date>-<model>.jsonl.
+4. runs the check's tests in the same sandbox; the task passes on exit code 0;
+5. writes one JSON line to evals/results/<date>-<model>-<sandbox>.jsonl.
 
+The sandbox is macOS Seatbelt by default, as for `swe-agent run --sandbox`, so evals need a
+Mac; `--sandbox docker` uses the container instead. Run it with `uv run`: under Seatbelt the
+commands use the host's PATH, and `uv run` puts the project's python, with pytest, first.
 Trajectories go to ~/.swe-agent/runs/, as for `swe-agent run`.
 """
 
@@ -31,22 +35,27 @@ from swe_agent.cli.main import (
     API_KEY,
     SANDBOX_BUILD,
     Provider,
+    Where,
     agent_home,
     build_model,
     load_system_prompt,
     read_api_key,
+    run_command_for,
     sandbox_problem,
+    seatbelt_problem,
+    session_tmp_dir,
 )
 from swe_agent.core.agent import Agent, RunCommand
 from swe_agent.models.base import Model
 from swe_agent.models.pricing import UnknownModelError
 from swe_agent.telemetry.trace import Budgets, StopKind
-from swe_agent.tools.bash import run_bash_in_sandbox
 
 TASKS_DIR = Path(__file__).parent / "tasks"
 RESULTS_DIR = Path(__file__).parent / "results"
 DEFAULT_MODEL = "claude-haiku-5-5"
-PROMPT_VERSION = "system_v2"  # the sandbox prompt, as in `swe-agent run`
+# Each sandbox's prompt, as in `swe-agent run --sandbox` and `swe-agent run --docker`.
+PROMPT_VERSIONS = {Where.seatbelt: "system_seatbelt_v1", Where.docker: "system_v2"}
+SANDBOXES = (Where.seatbelt, Where.docker)
 BUDGETS = Budgets(max_steps=20, max_cost_usd=0.25, max_wall_time_s=300)
 
 # The agent made no commits, so the identity only has to exist; CI runners have none.
@@ -79,11 +88,12 @@ def run_task(
     task_dir: Path,
     model: Model,
     *,
+    run_command: RunCommand,
+    prompt_version: str = PROMPT_VERSIONS[Where.seatbelt],
     budgets: Budgets = BUDGETS,
     trajectory_dir: Path | None = None,
-    run_command: RunCommand = run_bash_in_sandbox,
 ) -> TaskResult:
-    """Steps 1 to 4 for one task. Tests pass `run_bash` to run on the host without Docker."""
+    """Steps 1 to 4 for one task. Tests pass `run_bash` to run on the host, unsandboxed."""
     with tempfile.TemporaryDirectory(prefix="swe-eval-") as tmp:
         workspace = Path(tmp) / "workspace"
         shutil.copytree(task_dir / "repo", workspace)
@@ -92,8 +102,8 @@ def run_task(
         agent = Agent(
             model,
             cwd=workspace,
-            system_prompt=load_system_prompt(PROMPT_VERSION),
-            prompt_version=PROMPT_VERSION,
+            system_prompt=load_system_prompt(prompt_version),
+            prompt_version=prompt_version,
             budgets=budgets,
             trajectory_dir=trajectory_dir,
             run_command=run_command,
@@ -144,9 +154,10 @@ def run_all(
     make_model: Callable[[], Model],
     results_path: Path,
     *,
+    run_command: RunCommand,
+    prompt_version: str = PROMPT_VERSIONS[Where.seatbelt],
     budgets: Budgets = BUDGETS,
     trajectory_dir: Path | None = None,
-    run_command: RunCommand = run_bash_in_sandbox,
 ) -> list[TaskResult]:
     """Run every task with a fresh model, write one JSON line each, and print the summary."""
     results_path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,9 +167,10 @@ def run_all(
             result = run_task(
                 task_dir,
                 make_model(),
+                run_command=run_command,
+                prompt_version=prompt_version,
                 budgets=budgets,
                 trajectory_dir=trajectory_dir,
-                run_command=run_command,
             )
             out.write(result.model_dump_json() + "\n")
             out.flush()  # a crash later still leaves the finished tasks on disk
@@ -190,7 +202,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--task", action="append", default=[], help="run only this task; repeat for more"
     )
+    parser.add_argument(
+        "--sandbox",
+        type=Where,
+        choices=SANDBOXES,
+        default=Where.seatbelt,
+        help="where commands run (default: seatbelt)",
+    )
     args = parser.parse_args(argv)
+    sandbox: Where = args.sandbox
 
     try:
         tasks = task_dirs(args.task)
@@ -207,11 +227,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         make_model()  # fail on a model with no price before any task starts
     except UnknownModelError:
         return _fail(f"no price for model {args.model!r}; add it to PRICES in models/pricing.py")
-    if problem := sandbox_problem():
+    if sandbox is Where.docker and (problem := sandbox_problem()):
         return _fail(f"{problem}. Build the image with `{SANDBOX_BUILD}`.")
+    if sandbox is Where.seatbelt and (problem := seatbelt_problem()):
+        return _fail(f"{problem}. Pass --sandbox docker to run the tasks in containers.")
 
-    results_path = RESULTS_DIR / f"{date.today().isoformat()}-{args.model}.jsonl"
-    run_all(tasks, make_model, results_path, trajectory_dir=agent_home() / "runs")
+    results_path = RESULTS_DIR / f"{date.today().isoformat()}-{args.model}-{sandbox}.jsonl"
+    # One temporary folder for the whole run: Seatbelt's only writable place besides each
+    # task's workspace. Docker doesn't use it.
+    with session_tmp_dir() as tmp_dir:
+        run_all(
+            tasks,
+            make_model,
+            results_path,
+            run_command=run_command_for(sandbox, tmp_dir),
+            prompt_version=PROMPT_VERSIONS[sandbox],
+            trajectory_dir=agent_home() / "runs",
+        )
     print(f"results: {results_path}")
     return 0
 

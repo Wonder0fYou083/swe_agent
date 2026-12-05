@@ -1,9 +1,10 @@
 """The eval harness in evals/: the task folders, and the runner with a scripted model.
 
 Everything here runs on the host with `run_bash` and `ScriptedModel`, so it needs no API key
-and no Docker. The one exception, marked `docker`, runs a task in the sandbox.
+and no sandbox. The exceptions, marked `seatbelt` and `docker`, run a task in each sandbox.
 """
 
+import functools
 import json
 import os
 import shutil
@@ -13,12 +14,22 @@ from pathlib import Path
 
 import pytest
 
-from evals.run import TASKS_DIR, TaskResult, grade, main, run_all, run_task, task_dirs
+from evals.run import (
+    PROMPT_VERSIONS,
+    TASKS_DIR,
+    TaskResult,
+    grade,
+    main,
+    run_all,
+    run_task,
+    task_dirs,
+)
+from swe_agent.cli.main import Where, run_command_for, session_tmp_dir
 from swe_agent.models.base import Model
 from swe_agent.models.fake import ScriptedModel, bash_call, text_reply
 from swe_agent.models.types import ModelResponse
 from swe_agent.telemetry.trace import Budgets
-from swe_agent.tools.bash import run_bash
+from swe_agent.tools.bash import run_bash, run_bash_in_sandbox, run_bash_in_seatbelt
 
 PYTEST_INI = "[pytest]\ntestpaths = .\n"
 CALC_TEST = "from calc import add\n\n\ndef test_add() -> None:\n    assert add(2, 3) == 5\n"
@@ -189,26 +200,110 @@ def test_main_rejects_an_unknown_task(capsys: pytest.CaptureFixture[str]) -> Non
     assert "no such task: no_such_task" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("sandbox", "run_command", "prompt"),
+    [
+        ("seatbelt", run_bash_in_seatbelt, "system_seatbelt_v1"),
+        ("docker", run_bash_in_sandbox, "system_v2"),
+    ],
+)
+def test_main_runs_every_task_in_the_chosen_sandbox_with_its_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sandbox: str,
+    run_command: object,
+    prompt: str,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr("evals.run.RESULTS_DIR", tmp_path)
+    monkeypatch.setattr("evals.run.sandbox_problem", lambda: None)
+    monkeypatch.setattr("evals.run.seatbelt_problem", lambda: None)
+    seen: dict[str, object] = {}
+
+    def record(tasks: object, make_model: object, results_path: Path, **kwargs: object) -> None:
+        seen.update(kwargs, results_path=results_path)
+
+    monkeypatch.setattr("evals.run.run_all", record)
+
+    flags = [] if sandbox == "seatbelt" else ["--sandbox", sandbox]
+    assert main(["--task", "toy_median", *flags]) == 0
+
+    assert str(seen["results_path"]).endswith(f"-claude-haiku-5-5-{sandbox}.jsonl")
+    assert seen["prompt_version"] == prompt
+    bound = seen["run_command"]
+    assert getattr(bound, "func", bound) is run_command  # Seatbelt's is a functools.partial
+
+
+@pytest.mark.parametrize(
+    ("flags", "broken", "message"),
+    [
+        ([], "seatbelt_problem", "--sandbox needs macOS"),
+        (["--sandbox", "docker"], "sandbox_problem", "--docker needs Docker"),
+    ],
+)
+def test_main_stops_before_any_task_when_the_sandbox_cannot_start(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    broken: str,
+    message: str,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(f"evals.run.{broken}", lambda: message)
+
+    def must_not_run(*args: object, **kwargs: object) -> None:
+        raise AssertionError("no task may start")
+
+    monkeypatch.setattr("evals.run.run_all", must_not_run)
+
+    assert main(["--task", "toy_median", *flags]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_main_rejects_an_unknown_sandbox() -> None:
+    with pytest.raises(SystemExit):
+        main(["--sandbox", "host"])
+
+
 # In the sandbox
+
+TOY_FIX = (
+    "cat > stats.py <<'EOF'\n"
+    "def mean(values):\n"
+    "    if not values:\n"
+    "        raise ValueError('mean of an empty list')\n"
+    "    return sum(values) / len(values)\n\n\n"
+    "def median(values):\n"
+    "    if not values:\n"
+    "        raise ValueError('median of an empty list')\n"
+    "    s = sorted(values)\n"
+    "    m = len(s) // 2\n"
+    "    return s[m] if len(s) % 2 else (s[m - 1] + s[m]) / 2\n"
+    "EOF"
+)
+
+
+@pytest.mark.seatbelt
+def test_toy_task_passes_under_seatbelt_with_a_scripted_fix() -> None:
+    model = ScriptedModel([bash_call(TOY_FIX), text_reply("ok")])
+
+    with session_tmp_dir() as tmp:
+        run_command = run_command_for(Where.seatbelt, tmp)
+        assert isinstance(run_command, functools.partial)
+        result = run_task(TASKS_DIR / "toy_median", model, run_command=run_command)
+
+    assert result.passed
 
 
 @pytest.mark.docker
-def test_toy_task_passes_in_the_sandbox_with_a_scripted_fix() -> None:
-    fix = (
-        "cat > stats.py <<'EOF'\n"
-        "def mean(values):\n"
-        "    if not values:\n"
-        "        raise ValueError('mean of an empty list')\n"
-        "    return sum(values) / len(values)\n\n\n"
-        "def median(values):\n"
-        "    if not values:\n"
-        "        raise ValueError('median of an empty list')\n"
-        "    s = sorted(values)\n"
-        "    m = len(s) // 2\n"
-        "    return s[m] if len(s) % 2 else (s[m - 1] + s[m]) / 2\n"
-        "EOF"
-    )
+def test_toy_task_passes_in_docker_with_a_scripted_fix() -> None:
+    model = ScriptedModel([bash_call(TOY_FIX), text_reply("ok")])
 
-    result = run_task(TASKS_DIR / "toy_median", ScriptedModel([bash_call(fix), text_reply("ok")]))
+    result = run_task(
+        TASKS_DIR / "toy_median",
+        model,
+        run_command=run_bash_in_sandbox,
+        prompt_version=PROMPT_VERSIONS[Where.docker],
+    )
 
     assert result.passed
