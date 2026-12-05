@@ -54,7 +54,7 @@ Requires Python 3.12+. Install the `swe-agent` command with [pipx](https://pipx.
 pipx install git+https://github.com/Wonder0fYou083/swe_agent.git
 ```
 
-Commands run in a Docker container, so you also need [Docker](https://docs.docker.com/get-docker/) running, and the sandbox image built once. The build needs the network; the containers it makes have none:
+Commands run on your machine, and the agent asks before any command that isn't read-only. To run them in a Docker container with `--docker` instead, you also need [Docker](https://docs.docker.com/get-docker/) running, and the sandbox image built once. The build needs the network; the containers it makes have none:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wonder0fYou083/swe_agent/main/docker/sandbox.Dockerfile | docker build -t swe-agent-sandbox -
@@ -63,10 +63,10 @@ curl -fsSL https://raw.githubusercontent.com/Wonder0fYou083/swe_agent/main/docke
 Put your key in `~/.swe-agent/env` as `ANTHROPIC_API_KEY=...`, then run it from any folder:
 
 ```bash
-swe-agent run "make the tests pass"    # works on the current folder, mounted at /workspace
+swe-agent run "make the tests pass"    # works on the current folder
 ```
 
-Only that folder (or the one given with `--cwd`) is visible and writable inside the container. `--no-sandbox` runs the commands directly on your machine instead, without any of these limits.
+`--yes` runs every command without asking. `--sandbox` runs the commands under macOS Seatbelt: no network, and only that folder (or the one given with `--cwd`) and a temporary folder are writable. `--docker` runs each one in a fresh container, where only that folder is visible and writable.
 
 To work on the code, clone the repo and use [uv](https://docs.astral.sh/uv/):
 
@@ -74,7 +74,7 @@ To work on the code, clone the repo and use [uv](https://docs.astral.sh/uv/):
 uv sync
 uv run swe-agent --version
 uv tool install --editable .    # optional: puts your clone's swe-agent on PATH
-docker build -t swe-agent-sandbox -f docker/sandbox.Dockerfile docker/    # the sandbox image
+docker build -t swe-agent-sandbox -f docker/sandbox.Dockerfile docker/    # the image for --docker
 ```
 
 To use an OpenAI model instead, put `OPENAI_API_KEY=...` in the same file. Any other server that speaks the same Chat Completions format works with `--base-url`:
