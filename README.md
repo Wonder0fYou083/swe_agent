@@ -4,7 +4,13 @@ A SWE agent built from scratch, with no agent framework.
 
 > Not affiliated with Princeton's [SWE-agent](https://github.com/SWE-agent/SWE-agent).
 
-## Current Status (updated on 11/27/2026)
+## Current Status (updated on 12/05/2026)
+
+**Update (12/05/2026):** I optimized sandbox mechanisms. It's now about 3× faster on a task, and about 11× less time spent in the sandbox per command. Here's the report [Sandbox optimization result](docs/sandbox-optimization-result/report.md). How I did it: Instead of a brand new docker container for every single command, where there's nothing (like g++/gcc) other than the files under current directory, I used macOS's Seatbelt instead. For the seatbelt profile I used "deny default" first and add allowed rules one by one later. The reason for that is macOS's kernal mechanisms (mach-messgae calls background services outside the sandbox).
+
+**Update (12/05/2026):** I added human-in-the-loop function to my agent, just like what claude code does.
+For risky commands, like ones that write files, ask for user's approval first. Risky commands are detected by hard coded.
+Regular expression is used to detect commands that are risky
 
 **Update (11/27/2026):** I enabled multiple user-agent turns in one session. For each turn,
 all previous turns' chat histories are in the context. There's also a context manager in each step,
@@ -38,7 +44,7 @@ includes every step, it's type (tool_call, text, etc), and it's token cost. I bu
 utilizing python httpx (I know it's kinda stupid since I can just use Anthropic(), but it's just for the love of the game).
 I unite the message (from and to the Anthropic API) format to my customized types for the agent to read.
 I asked claude to build the cli and then I conducted a live run: the agent is asked to fix a small bug in a toy repo.
-There're two runs: cache and no cache. Each run's log is in docs/live-run. 
+There're two runs: cache and no cache. Each run's log is in docs/live-run.
 
 ## Quickstart
 
