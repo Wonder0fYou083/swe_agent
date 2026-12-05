@@ -62,4 +62,5 @@ addopts = ["-ra", "--import-mode=importlib"]
 strict = true
 markers = [
     "docker: needs a Docker daemon and the swe-agent-sandbox image; skipped when either is missing",
+    "seatbelt: needs macOS and /usr/bin/sandbox-exec; skipped elsewhere",
 ]

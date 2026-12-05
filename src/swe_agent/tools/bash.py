@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from uuid import uuid4
 
@@ -80,6 +81,203 @@ def run_bash(
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
+    try:
+        raw, _ = proc.communicate(timeout=timeout_s)
+        ended_ns = time.monotonic_ns()
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        raw, _ = proc.communicate()
+        ended_ns = time.monotonic_ns()
+        is_timeout = True
+
+    code = proc.returncode
+    if is_timeout:
+        code = None
+    output, truncate_chars = truncate_middle(raw.decode(errors="replace"), max_output_chars)
+
+    return BashResult(
+        command=command,
+        output=output,
+        exit_code=code,
+        timed_out=is_timeout,
+        truncated_chars=truncate_chars,
+        started_ns=started_ns,
+        ended_ns=ended_ns,
+    )
+
+
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
+# Secrets under the home folder that no sandboxed command may read. The caller adds
+# $SWE_AGENT_HOME/env: tools/ doesn't know where the agent home is (cli/ does), and
+# tools/ never imports cli/. In the CLI:
+#
+#     deny_read = [Path.home() / name for name in DENY_READ_IN_HOME] + [agent_home() / "env"]
+DENY_READ_IN_HOME: tuple[str, ...] = (".ssh", ".aws", ".config/gh", ".netrc")
+
+# The Seatbelt profile, in SBPL (a small Scheme). It names no path from any Mac: each path
+# arrives as a -D parameter and is read with (param "..."). seatbelt_profile() appends the
+# read denies at the end, after (allow file-read*): for the same operation, the later rule
+# wins. Every rule below is needed by a test or by an everyday command (02-seatbelt.md
+# lists which); add one only when `log show` names the denial that needs it.
+SEATBELT_PROFILE = """\
+(version 1)
+
+; Deny anything not allowed below. If the default were allow, `open ./Some.app` would
+; ask LaunchServices to start the app, and it would run outside the sandbox. The
+; message tags our denials in the system log.
+(deny default (with message "swe-agent"))
+
+; Run and fork any program. Inspect and signal only processes in this sandbox.
+(allow process-exec)
+(allow process-fork)
+(allow process-info* (target same-sandbox))
+(allow signal (target same-sandbox))
+
+; Mach services, by exact name. libinfo: user and group names (`id -un` prints 501
+; without it). membership: group membership (`g++` fails without it).
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.opendirectoryd.membership"))
+
+; Kernel facts such as hw.ncpu (`g++` fails without them).
+(allow sysctl-read)
+; POSIX semaphores (Python's multiprocessing fails without them).
+(allow ipc-posix-sem)
+
+; Read anything; the deny list comes after this. Write only the workspace, the
+; session's temp folder and /dev/null.
+(allow file-read*)
+(allow file-write*
+  (subpath (param "WORKSPACE"))
+  (subpath (param "TMP"))
+  (literal "/dev/null"))
+
+; Network: loopback only. DNS fails too: it is a Mach service, not allowed above.
+(allow network-bind (local ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+"""
+
+
+def seatbelt_profile(deny_count: int) -> str:
+    """SEATBELT_PROFILE plus one line for each denied path, i = 0 .. deny_count - 1:
+
+        (deny file-read* (subpath (param "DENY_READ_0")) (with message "swe-agent"))
+
+    `subpath` matches the path itself and everything under it, so the same rule covers a
+    folder (~/.ssh) and a single file (~/.netrc). Only parameter *names* go into the text;
+    seatbelt_argv passes the paths. The count must match: sandbox-exec refuses a profile
+    that reads a parameter it wasn't given ("expected pattern, got boolean").
+    """
+    profile = SEATBELT_PROFILE
+    for i in range(deny_count):
+        profile += (
+            f'(deny file-read* (subpath (param "DENY_READ_{i}")) (with message "swe-agent"))\n'
+        )
+    return profile
+
+
+def seatbelt_argv(
+    command: str, workspace: Path, *, tmp_dir: Path, deny_read: Sequence[Path]
+) -> list[str]:
+    """The argv that runs `command` with /bin/bash -c under the profile:
+
+        /usr/bin/sandbox-exec -p <seatbelt_profile(len(deny_read))>
+            -D WORKSPACE=<workspace> -D TMP=<tmp_dir>
+            -D DENY_READ_0=<deny_read[0]> -D DENY_READ_1=<deny_read[1]> ...
+            /bin/bash -c <command>
+
+    Pass every path as Path.resolve(). Seatbelt matches real paths, and on macOS /tmp is
+    really /private/tmp and /var is /private/var: a rule on the /var spelling of a path
+    never matches. Resolve deny paths too, even ones that don't exist (~/.netrc often
+    doesn't): resolve() still fixes the folders above them.
+    """
+    argv = [
+        SANDBOX_EXEC,
+        "-p",
+        seatbelt_profile(len(deny_read)),
+        "-D",
+        f"WORKSPACE={workspace.resolve()}",
+        "-D",
+        f"TMP={tmp_dir.resolve()}",
+    ]
+
+    i = 0
+    for path in deny_read:
+        argv += ["-D", f"DENY_READ_{i}={Path.resolve(path)}"]
+        i += 1  # noqa: SIM113
+        # cnm wo jiu ai zhe me xie
+
+    argv += ["/bin/bash", "-c", command]
+
+    return argv
+
+
+def seatbelt_env(tmp_dir: Path) -> dict[str, str]:
+    """A fresh environment with exactly four keys:
+
+    - PATH: the host's, so the command finds the same compilers you do;
+    - HOME and TMPDIR: str(tmp_dir.resolve()), the session's temp folder;
+    - LANG: the host's, or "en_US.UTF-8" when the host's is unset or empty.
+
+    Nothing else from os.environ: API keys and tokens stay on the host.
+    """
+    env: dict[str, str] = {}
+
+    env["PATH"] = os.environ["PATH"]
+    env["HOME"] = env["TMPDIR"] = str(tmp_dir.resolve())
+    env["LANG"] = os.environ.get("LANG") or "en_US.UTF-8"
+
+    return env
+
+
+def run_bash_in_seatbelt(
+    command: str,
+    cwd: Path,
+    *,
+    tmp_dir: Path,
+    deny_read: Sequence[Path],
+    timeout_s: float = 30.0,
+    max_output_chars: int = 10_000,
+) -> BashResult:
+    """run_bash, under Seatbelt.
+
+    Copy run_bash's body and change only the Popen call: its argv is
+    seatbelt_argv(command, cwd, tmp_dir=..., deny_read=...), and it gets
+    env=seatbelt_env(tmp_dir). Keep the rest as it is: cwd, stdin closed, stderr merged
+    into stdout, start_new_session=True, os.killpg on timeout, errors="replace",
+    truncate_middle.
+
+    sandbox-exec applies the profile and then execs bash in the same process. So proc.pid
+    is bash's pid, it leads its own process group, and killpg still reaches every child.
+
+    tmp_dir must already exist. The caller makes it once per session (tempfile.mkdtemp)
+    and removes it at the end. Callers bind tmp_dir and deny_read with functools.partial,
+    so the result fits RunCommand = Callable[[str, Path], BashResult]:
+
+        run_command = functools.partial(
+            run_bash_in_seatbelt, tmp_dir=session_tmp, deny_read=deny_read
+        )
+    """
+    is_timeout = False
+
+    argv = seatbelt_argv(command, cwd, tmp_dir=tmp_dir, deny_read=deny_read)
+    env = seatbelt_env(tmp_dir)
+
+    started_ns = time.monotonic_ns()
+
+    proc = subprocess.Popen(
+        argv,
+        env=env,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
     try:
         raw, _ = proc.communicate(timeout=timeout_s)
         ended_ns = time.monotonic_ns()

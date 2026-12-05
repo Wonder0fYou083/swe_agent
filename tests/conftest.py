@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,8 @@ from swe_agent.cli.main import SANDBOX_BUILD, sandbox_problem
 # tests/fixtures/ holds sample repos for the agent to work on. Their tests are
 # not ours (the toy repo's fail on purpose), so pytest must not collect them.
 collect_ignore = ["fixtures"]
+
+SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 
 
 @pytest.fixture(autouse=True)
@@ -24,12 +27,18 @@ def _isolated_agent_home(  # pyright: ignore[reportUnusedFunction]
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip the tests marked `docker` when there is no daemon or no sandbox image.
+    """Skip the tests marked `seatbelt` off macOS or without sandbox-exec, and the tests
+    marked `docker` when there is no daemon or no sandbox image.
 
-    The check is the one `swe-agent run` makes before it starts. It runs only when at
-    least one such test was collected, so a plain `pytest tests/test_cli.py` never
+    The docker check is the one `swe-agent run` makes before it starts. It runs only when
+    at least one such test was collected, so a plain `pytest tests/test_cli.py` never
     calls docker.
     """
+    if sys.platform != "darwin" or not SANDBOX_EXEC.exists():
+        for item in items:
+            if item.get_closest_marker("seatbelt"):
+                item.add_marker(pytest.mark.skip(reason="Seatbelt needs macOS and sandbox-exec"))
+
     docker_items = [item for item in items if item.get_closest_marker("docker")]
     if not docker_items:
         return
