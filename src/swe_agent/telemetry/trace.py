@@ -11,7 +11,9 @@ from pydantic import BaseModel, Field
 
 from swe_agent.models.types import Endpoint, Message, StopReason, ToolSpec, Usage
 
-StopKind = Literal["submitted", "max_steps", "max_cost", "max_wall_time", "model_stopped", "error"]
+StopKind = Literal[
+    "submitted", "max_steps", "max_cost", "max_wall_time", "model_stopped", "error", "dame"
+]
 
 
 class Budgets(BaseModel):
@@ -49,6 +51,7 @@ class ToolRecord(BaseModel):
     truncated_chars: int
     started_ns: int
     ended_ns: int
+    approval: Literal["auto", "keyi", "dame"] | None = None
 
 
 class StepRecord(BaseModel):
