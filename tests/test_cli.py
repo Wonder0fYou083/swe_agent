@@ -1,3 +1,4 @@
+import functools
 import os
 import re
 from collections.abc import Callable
@@ -8,13 +9,16 @@ from typing import ClassVar
 import pytest
 from typer.testing import CliRunner, Result
 
+from swe_agent.cli.approve import TerminalApprover
 from swe_agent.cli.main import (
+    CHAT_DOCKER_SYSTEM_PROMPT,
     CHAT_HINT,
     CHAT_HOST_SYSTEM_PROMPT,
-    CHAT_SYSTEM_PROMPT,
+    CHAT_SEATBELT_SYSTEM_PROMPT,
     CONTEXT_WINDOWS,
+    DOCKER_SYSTEM_PROMPT,
     HOST_SYSTEM_PROMPT,
-    SYSTEM_PROMPT,
+    SEATBELT_SYSTEM_PROMPT,
     Provider,
     agent_home,
     app,
@@ -30,13 +34,20 @@ from swe_agent.cli.main import (
 )
 from swe_agent.core.agent import RunResult
 from swe_agent.models.anthropic import AnthropicModel
-from swe_agent.models.fake import ScriptedModel, text_reply
+from swe_agent.models.fake import ScriptedModel, bash_call, text_reply
 from swe_agent.models.openai import OpenAIModel
 from swe_agent.models.pricing import PRICES, Price, UnknownModelError
-from swe_agent.models.types import Endpoint, Message, ModelResponse, TextBlock, Usage
+from swe_agent.models.types import (
+    Endpoint,
+    Message,
+    ModelResponse,
+    TextBlock,
+    ToolResult,
+    Usage,
+)
 from swe_agent.telemetry.logger import read_trajectory
 from swe_agent.telemetry.trace import SessionEnd, StepRecord, ToolRecord
-from swe_agent.tools.bash import run_bash, run_bash_in_sandbox
+from swe_agent.tools.bash import run_bash, run_bash_in_sandbox, run_bash_in_seatbelt
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -246,6 +257,8 @@ def test_run_help_lists_every_option() -> None:
         "--stream",
         "--sandbox",
         "--no-sandbox",
+        "--docker",
+        "--yes",
     ):
         assert option in text
 
@@ -268,14 +281,14 @@ def test_stream_flag_reaches_the_anthropic_adapter(
     assert seen["stream"] is stream
 
 
-@pytest.mark.parametrize("name", [SYSTEM_PROMPT, HOST_SYSTEM_PROMPT])
+@pytest.mark.parametrize("name", [HOST_SYSTEM_PROMPT, SEATBELT_SYSTEM_PROMPT, DOCKER_SYSTEM_PROMPT])
 def test_system_prompt_loads_and_states_how_a_run_ends(name: str) -> None:
     # The loop stops on a reply without a tool call, so the prompt must say so.
     assert "A reply without a tool call ends the run." in load_system_prompt(name)
 
 
-def test_the_sandbox_prompt_describes_the_container() -> None:
-    prompt = load_system_prompt(SYSTEM_PROMPT)
+def test_the_docker_prompt_describes_the_container() -> None:
+    prompt = load_system_prompt(DOCKER_SYSTEM_PROMPT)
 
     assert "/workspace" in prompt
     assert "no network" in prompt
@@ -329,6 +342,7 @@ def fake_agent(monkeypatch: pytest.MonkeyPatch) -> type[_FakeAgent]:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setattr("swe_agent.cli.main.build_model", lambda *a, **k: ScriptedModel([]))
     monkeypatch.setattr("swe_agent.cli.main.Agent", _FakeAgent)
+    monkeypatch.setattr("swe_agent.cli.main.is_interactive", lambda: True)  # someone to ask
     _FakeAgent.built = []
     _FakeAgent.tasks = []
     return _FakeAgent
@@ -337,12 +351,12 @@ def fake_agent(monkeypatch: pytest.MonkeyPatch) -> type[_FakeAgent]:
 @pytest.mark.parametrize(
     ("flags", "run_command", "prompt"),
     [
-        ([], run_bash_in_sandbox, SYSTEM_PROMPT),
-        (["--sandbox"], run_bash_in_sandbox, SYSTEM_PROMPT),
+        ([], run_bash, HOST_SYSTEM_PROMPT),
         (["--no-sandbox"], run_bash, HOST_SYSTEM_PROMPT),
+        (["--docker"], run_bash_in_sandbox, DOCKER_SYSTEM_PROMPT),
     ],
 )
-def test_run_uses_the_sandbox_and_its_prompt_unless_told_not_to(
+def test_run_picks_where_commands_run_and_the_matching_prompt(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     fake_agent: type[_FakeAgent],
@@ -368,24 +382,29 @@ def test_run_stops_before_the_model_when_the_sandbox_cannot_start(
         "swe_agent.cli.main.sandbox_problem", lambda: "the sandbox needs Docker (no daemon)"
     )
 
-    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path)])
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path), "--docker"])
 
     assert result.exit_code == 1
     assert "the sandbox needs Docker (no daemon)" in result.output
     assert "docker build -t swe-agent-sandbox" in result.output
-    assert "--no-sandbox" in result.output
+    assert "drop --docker" in result.output
     assert fake_agent.built == []
 
 
-def test_no_sandbox_never_checks_for_docker(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_agent: type[_FakeAgent]
+@pytest.mark.parametrize("flags", [[], ["--no-sandbox"], ["--sandbox"]])
+def test_only_docker_checks_for_docker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_agent: type[_FakeAgent],
+    flags: list[str],
 ) -> None:
     def must_not_run() -> str | None:
-        raise AssertionError("--no-sandbox must not look for Docker")
+        raise AssertionError("only --docker may look for Docker")
 
     monkeypatch.setattr("swe_agent.cli.main.sandbox_problem", must_not_run)
+    monkeypatch.setattr("swe_agent.cli.main.seatbelt_problem", lambda: None)
 
-    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path), "--no-sandbox"])
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path), *flags])
 
     assert result.exit_code == 0, result.output
 
@@ -398,7 +417,7 @@ def test_sandbox_problem_explains_a_missing_docker_command(
 
     monkeypatch.setattr("swe_agent.cli.main.subprocess.run", no_docker)
 
-    assert sandbox_problem() == "the sandbox needs Docker, and the docker command is not installed"
+    assert sandbox_problem() == "--docker needs Docker, and the docker command is not installed"
 
 
 def test_format_step_shows_text_commands_and_the_first_lines_of_output() -> None:
@@ -479,8 +498,9 @@ def test_after_the_start_page_a_chat_session_starts(
     assert CHAT_HINT in result.output
     assert fake_agent.tasks == ["fix the failing test", "add a test"]
     [kwargs] = fake_agent.built  # one agent, so one session, for both tasks
-    assert kwargs["run_command"] is run_bash_in_sandbox  # chat's defaults
-    assert kwargs["prompt_version"] == CHAT_SYSTEM_PROMPT
+    assert kwargs["run_command"] is run_bash  # chat's defaults: this machine, and ask first
+    assert kwargs["prompt_version"] == CHAT_HOST_SYSTEM_PROMPT
+    assert isinstance(kwargs["approve"], TerminalApprover)
 
 
 def test_quitting_the_start_page_runs_nothing(
@@ -521,16 +541,15 @@ def test_a_missing_key_fails_before_the_start_page(
     assert start_page == []
 
 
-def test_a_broken_sandbox_fails_before_the_start_page(
+def test_the_start_page_never_needs_docker(
     monkeypatch: pytest.MonkeyPatch, start_page: list[str]
 ) -> None:
     monkeypatch.setattr("swe_agent.cli.main.sandbox_problem", lambda: "no docker")
 
-    result = CliRunner().invoke(app, [])
+    result = CliRunner().invoke(app, [], input="exit\n")
 
-    assert result.exit_code == 1
-    assert "no docker" in result.output
-    assert start_page == []
+    assert result.exit_code == 0, result.output
+    assert start_page != []
 
 
 def test_the_check_before_the_start_page_leaves_the_key_for_run(
@@ -573,7 +592,7 @@ def scripted(monkeypatch: pytest.MonkeyPatch) -> Callable[[list[ModelResponse]],
 
 
 def _chat(tmp_path: Path, typed: str, *flags: str) -> Result:
-    args = ["chat", "--cwd", str(tmp_path), "--runs-dir", str(tmp_path / "runs"), "--no-sandbox"]
+    args = ["chat", "--cwd", str(tmp_path), "--runs-dir", str(tmp_path / "runs"), "--yes"]
     return CliRunner().invoke(app, [*args, *flags], input=typed)
 
 
@@ -668,7 +687,11 @@ def test_chat_budgets_say_they_count_each_turn() -> None:
 
 @pytest.mark.parametrize(
     ("flags", "prompt"),
-    [([], CHAT_SYSTEM_PROMPT), (["--no-sandbox"], CHAT_HOST_SYSTEM_PROMPT)],
+    [
+        ([], CHAT_HOST_SYSTEM_PROMPT),
+        (["--sandbox"], CHAT_SEATBELT_SYSTEM_PROMPT),
+        (["--docker"], CHAT_DOCKER_SYSTEM_PROMPT),
+    ],
 )
 def test_chat_uses_the_chat_prompts(
     monkeypatch: pytest.MonkeyPatch,
@@ -678,6 +701,7 @@ def test_chat_uses_the_chat_prompts(
     prompt: str,
 ) -> None:
     monkeypatch.setattr("swe_agent.cli.main.sandbox_problem", lambda: None)
+    monkeypatch.setattr("swe_agent.cli.main.seatbelt_problem", lambda: None)
 
     result = CliRunner().invoke(app, ["chat", "--cwd", str(tmp_path), *flags], input="x\n")
 
@@ -687,7 +711,9 @@ def test_chat_uses_the_chat_prompts(
     assert kwargs["system_prompt"] == load_system_prompt(prompt)
 
 
-@pytest.mark.parametrize("name", [CHAT_SYSTEM_PROMPT, CHAT_HOST_SYSTEM_PROMPT])
+@pytest.mark.parametrize(
+    "name", [CHAT_HOST_SYSTEM_PROMPT, CHAT_SEATBELT_SYSTEM_PROMPT, CHAT_DOCKER_SYSTEM_PROMPT]
+)
 def test_chat_prompts_say_a_reply_ends_the_turn_not_the_run(name: str) -> None:
     prompt = load_system_prompt(name)
 
@@ -696,8 +722,8 @@ def test_chat_prompts_say_a_reply_ends_the_turn_not_the_run(name: str) -> None:
     assert "Nobody will answer" not in prompt
 
 
-def test_the_chat_sandbox_prompt_describes_the_container() -> None:
-    prompt = load_system_prompt(CHAT_SYSTEM_PROMPT)
+def test_the_chat_docker_prompt_describes_the_container() -> None:
+    prompt = load_system_prompt(CHAT_DOCKER_SYSTEM_PROMPT)
 
     assert "/workspace" in prompt
     assert "no network" in prompt
@@ -796,7 +822,7 @@ def test_run_and_chat_both_warn_when_the_context_is_nearly_full(
             str(tmp_path),
             "--runs-dir",
             str(tmp_path / "runs"),
-            "--no-sandbox",
+            "--yes",
         ],
         input="x\n",
     )
@@ -826,3 +852,176 @@ def test_the_agent_gets_the_models_context_window(
 
 def test_every_model_with_a_window_has_a_price() -> None:
     assert set(CONTEXT_WINDOWS) <= set(PRICES)
+
+
+# --- asking first, --yes, --sandbox, --docker ----------------------------------------------
+
+
+def test_without_a_terminal_or_yes_nothing_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_agent: type[_FakeAgent]
+) -> None:
+    monkeypatch.setattr("swe_agent.cli.main.is_interactive", lambda: False)
+
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "no terminal to ask in" in result.output
+    assert "--yes" in result.output
+    assert fake_agent.built == []
+
+
+@pytest.mark.parametrize("flag", ["--yes", "-y"])
+def test_yes_runs_without_asking_even_without_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_agent: type[_FakeAgent], flag: str
+) -> None:
+    monkeypatch.setattr("swe_agent.cli.main.is_interactive", lambda: False)
+
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path), flag])
+
+    assert result.exit_code == 0, result.output
+    [kwargs] = fake_agent.built
+    assert kwargs["approve"] is None
+
+
+def test_at_a_terminal_the_cli_asks(tmp_path: Path, fake_agent: type[_FakeAgent]) -> None:
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    [kwargs] = fake_agent.built
+    assert isinstance(kwargs["approve"], TerminalApprover)
+
+
+def test_sandbox_and_docker_together_is_an_error(
+    tmp_path: Path, fake_agent: type[_FakeAgent]
+) -> None:
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path), "--sandbox", "--docker"])
+
+    assert result.exit_code == 1
+    assert "not both" in result.output
+    assert fake_agent.built == []
+
+
+def test_sandbox_runs_commands_under_seatbelt_in_a_session_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_agent: type[_FakeAgent]
+) -> None:
+    monkeypatch.setattr("swe_agent.cli.main.seatbelt_problem", lambda: None)
+
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path), "--sandbox"])
+
+    assert result.exit_code == 0, result.output
+    [kwargs] = fake_agent.built
+    assert kwargs["prompt_version"] == SEATBELT_SYSTEM_PROMPT
+    run_command = kwargs["run_command"]
+    assert isinstance(run_command, functools.partial)
+    assert run_command.func is run_bash_in_seatbelt
+    tmp_dir = run_command.keywords["tmp_dir"]
+    assert tmp_dir == tmp_dir.resolve()
+    assert tmp_dir.name.startswith("swe-agent-")
+    assert not tmp_dir.exists()  # removed when the run ended
+    deny = run_command.keywords["deny_read"]
+    assert agent_home() / "env" in deny  # the API key file
+    assert Path.home() / ".ssh" in deny
+
+
+def test_sandbox_stops_before_the_model_when_seatbelt_is_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_agent: type[_FakeAgent]
+) -> None:
+    monkeypatch.setattr("swe_agent.cli.main.sys.platform", "linux")
+
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path), "--sandbox"])
+
+    assert result.exit_code == 1
+    assert "--sandbox needs macOS" in result.output
+    assert fake_agent.built == []
+
+
+@pytest.mark.parametrize("name", [SEATBELT_SYSTEM_PROMPT, CHAT_SEATBELT_SYSTEM_PROMPT])
+def test_the_seatbelt_prompts_describe_the_sandbox(name: str) -> None:
+    prompt = load_system_prompt(name)
+
+    assert "Seatbelt" in prompt
+    assert "no network" in prompt
+    assert "127.0.0.1" in prompt
+    assert "Operation not permitted" in prompt
+    assert "command -v g++ clang++ g++-15" in prompt
+    assert "/workspace" not in prompt
+
+
+@pytest.fixture
+def at_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("swe_agent.cli.main.is_interactive", lambda: True)
+
+
+def _asking_chat(tmp_path: Path, typed: str) -> Result:
+    args = ["chat", "--cwd", str(tmp_path), "--runs-dir", str(tmp_path / "runs")]
+    return CliRunner().invoke(app, args, input=typed)
+
+
+@pytest.mark.usefixtures("at_a_terminal")
+def test_chat_runs_a_command_you_approve(
+    scripted: Callable[[list[ModelResponse]], ScriptedModel], tmp_path: Path
+) -> None:
+    scripted([bash_call("touch made.txt"), text_reply("made it")])
+
+    result = _asking_chat(tmp_path, "make a file\ny\nexit\n")
+
+    assert result.exit_code == 0, result.output
+    assert "$ touch made.txt\nRun it?" in result.output
+    assert (tmp_path / "made.txt").exists()
+    assert "[turn 1] submitted" in result.output
+
+
+@pytest.mark.usefixtures("at_a_terminal")
+def test_a_decline_ends_the_turn_and_the_next_message_carries_on(
+    scripted: Callable[[list[ModelResponse]], ScriptedModel], tmp_path: Path
+) -> None:
+    model = scripted([bash_call("touch made.txt"), text_reply("ok")])
+
+    result = _asking_chat(tmp_path, "make a file\nn\nuse make instead\ndo it my way\nexit\n")
+
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "made.txt").exists()
+    assert "[turn 1] dame · 1 step" in result.output
+    assert "[turn 2] submitted" in result.output
+    tool_result, text = model.requests[1].messages[-1].content
+    assert isinstance(tool_result, ToolResult)
+    assert "use make instead" in tool_result.content
+    assert text == TextBlock(text="do it my way")
+
+
+@pytest.mark.usefixtures("at_a_terminal")
+def test_always_is_asked_once_per_command_in_a_session(
+    scripted: Callable[[list[ModelResponse]], ScriptedModel], tmp_path: Path
+) -> None:
+    scripted([bash_call("touch a.txt"), bash_call("touch a.txt"), text_reply("done")])
+
+    result = _asking_chat(tmp_path, "go\na\nexit\n")
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count("Run it?") == 1
+
+
+@pytest.mark.usefixtures("at_a_terminal")
+def test_a_read_only_command_is_never_asked_about(
+    scripted: Callable[[list[ModelResponse]], ScriptedModel], tmp_path: Path
+) -> None:
+    scripted([bash_call("ls"), text_reply("looked")])
+
+    result = _asking_chat(tmp_path, "look around\nexit\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Run it?" not in result.output
+
+
+@pytest.mark.usefixtures("at_a_terminal")
+def test_run_exits_1_when_you_decline(
+    scripted: Callable[[list[ModelResponse]], ScriptedModel], tmp_path: Path
+) -> None:
+    scripted([bash_call("touch made.txt")])
+
+    args = ["run", "x", "--cwd", str(tmp_path), "--runs-dir", str(tmp_path / "runs")]
+    result = CliRunner().invoke(app, args, input="n\n\n")
+
+    assert result.exit_code == 1
+    assert "stopped: dame after 1 steps" in result.output
+    assert not (tmp_path / "made.txt").exists()

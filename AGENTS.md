@@ -4,14 +4,15 @@ Instructions for AI agents working in this repository: Claude Code and this proj
 
 ## What this project is
 
-`swe_agent` is a terminal-first coding agent built from scratch. It has one tool, `bash`, and calls the Anthropic API or any OpenAI-compatible endpoint through its own adapters behind a provider-neutral `Model` interface. Every `bash` command runs in a fresh Docker container with no network, where only the repository is writable; `--no-sandbox` runs commands on the host. A small fixed eval set in `evals/` reports a pass rate.
+`swe_agent` is a terminal-first coding agent built from scratch. It has one tool, `bash`, and calls the Anthropic API or any OpenAI-compatible endpoint through its own adapters behind a provider-neutral `Model` interface. By default every `bash` command runs on the host, and the agent asks before any command that isn't read-only (`--yes` skips asking). `--sandbox` runs commands under macOS Seatbelt, where only the repository and a temporary folder are writable and there is no network; `--docker` runs each one in a fresh Docker container instead. A small fixed eval set in `evals/` reports a pass rate.
 
 ## Stack
 
 - Python 3.12+, managed with `uv`
 - ruff (lint + format), pyright (types), pytest
 - pydantic v2, httpx, typer
-- the sandbox: the Docker CLI, called through `subprocess` (no Docker SDK); Podman takes the same flags but is untested
+- `--sandbox`: macOS Seatbelt, through `/usr/bin/sandbox-exec`
+- `--docker`: the Docker CLI, called through `subprocess` (no Docker SDK); Podman takes the same flags but is untested
 - **No agent frameworks inside `src/swe_agent/`**: no LangChain, LangGraph, LlamaIndex, CrewAI or vendor agent SDKs.
 
 ## Commands
@@ -26,7 +27,7 @@ uv run pre-commit run --all-files    # git hooks: ruff + gitleaks
 uv run python -m evals.run           # the eval: every task in the sandbox (paid API calls)
 ```
 
-The sandbox image is built once, and again whenever `docker/sandbox.Dockerfile` changes. The build needs the network; the containers it makes have none.
+The Docker image (for `--docker`) is built once, and again whenever `docker/sandbox.Dockerfile` changes. The build needs the network; the containers it makes have none.
 
 ```bash
 docker build -t swe-agent-sandbox -f docker/sandbox.Dockerfile docker/
