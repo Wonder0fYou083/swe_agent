@@ -4,7 +4,7 @@ Instructions for AI agents working in this repository: Claude Code and this proj
 
 ## What this project is
 
-`swe_agent` is a terminal-first coding agent built from scratch. It has one tool, `bash`, and calls the Anthropic API or any OpenAI-compatible endpoint through its own adapters behind a provider-neutral `Model` interface. By default every `bash` command runs on the host, and the agent asks before any command that isn't read-only (`--yes` skips asking). `--sandbox` runs commands under macOS Seatbelt, where only the repository and a temporary folder are writable and there is no network; `--docker` runs each one in a fresh Docker container instead. A small fixed eval set in `evals/` reports a pass rate.
+`swe_agent` is a terminal-first coding agent built from scratch. It has one tool, `bash`, and calls the Anthropic API or any OpenAI-compatible endpoint through its own adapters behind a provider-neutral `Model` interface. By default every `bash` command runs on the host, and the agent asks before any command that isn't read-only (`--yes` skips asking). `--sandbox` runs commands under macOS Seatbelt, where only the repository and a temporary folder are writable and there is no network; `--docker` runs each one in a fresh Docker container instead. Neither sandbox asks before a command. A small fixed eval set in `evals/` reports a pass rate.
 
 ## Stack
 

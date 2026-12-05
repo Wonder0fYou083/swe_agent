@@ -195,16 +195,17 @@ SandboxOption = Annotated[
     bool,
     typer.Option(
         "--sandbox/--no-sandbox",
-        help="Run each command on this Mac under Seatbelt: no network, and only --cwd and a "
-        "temporary folder are writable. Default: commands run directly on this machine.",
+        help="Run each command on this Mac under Seatbelt, without asking: no network, and only "
+        "--cwd and a temporary folder are writable. Default: commands run directly on this "
+        "machine.",
     ),
 ]
 DockerOption = Annotated[
     bool,
     typer.Option(
         "--docker",
-        help="Run each command in a fresh Docker container: Linux, no network, and only --cwd "
-        "is writable. Needs the swe-agent-sandbox image.",
+        help="Run each command in a fresh Docker container, without asking: Linux, no network, "
+        "and only --cwd is writable. Needs the swe-agent-sandbox image.",
     ),
 ]
 YesOption = Annotated[
@@ -213,7 +214,7 @@ YesOption = Annotated[
         "--yes",
         "-y",
         help="Run every command without asking. Default: ask before any command that isn't "
-        "read-only.",
+        "read-only, unless --sandbox or --docker is on.",
     ),
 ]
 
@@ -422,14 +423,17 @@ def build_agent(
     if where is Where.seatbelt and (problem := seatbelt_problem()):
         _fail(f"{problem}. Drop --sandbox to run commands directly on this machine.")
 
+    # Ask only on this machine. Seatbelt and Docker already keep a command off the network
+    # and out of everything but --cwd (and Seatbelt's temporary folder), so they never ask.
+    ask = not yes and where is Where.host
     # Asking needs a person at a terminal. Without one, stop now: not at the first command,
     # after the model has been paid for a step.
-    if not yes and not is_interactive():
+    if ask and not is_interactive():
         _fail(
             "commands need your approval, but there is no terminal to ask in. "
             "Pass --yes to run every command without asking."
         )
-    approve: Approver | None = None if yes else TerminalApprover()
+    approve: Approver | None = TerminalApprover() if ask else None
 
     context_window = CONTEXT_WINDOWS.get(model)
     cost_so_far = 0.0
