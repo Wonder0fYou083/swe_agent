@@ -32,6 +32,7 @@ from swe_agent.telemetry.trace import (
     TurnEnd,
     UserTurn,
 )
+from swe_agent.tools.approvals import Approver, is_read_only
 from swe_agent.tools.bash import BASH_SPEC, BashResult, format_observation, run_bash
 
 TraceWriter = Callable[[SessionStart | UserTurn | StepRecord | TurnEnd | SessionEnd], None]
@@ -72,6 +73,7 @@ class Agent:
         clock: Callable[[], int] = time.monotonic_ns,
         run_command: RunCommand = run_bash,
         context_window: int | None = None,
+        approve: Approver | None = None,
     ) -> None:
         self.model = model
         self.cwd = cwd
@@ -84,6 +86,7 @@ class Agent:
         self.clock = clock
         self.tools = [BASH_SPEC]
         self.context_window = context_window
+        self.approve = approve
 
     def run(self, task: str) -> RunResult:
         """One task as a one-turn session: call the model, run its tool calls, send the
@@ -168,7 +171,9 @@ class Agent:
             steps += 1
             cost_usd += response.cost_usd
             usage = usage + response.usage
+
             records: list[ToolRecord] = []
+            declined = False
 
             appended = response.stop_reason not in ("max_tokens", "refusal")
             if not appended:
@@ -180,8 +185,17 @@ class Agent:
                     stop = "submitted"
                     final_text = response.message.text
                 else:
-                    records = [self._execute(call) for call in calls]
+                    error_message = "Not run: an earlier command in this step was declined."
+                    for call in calls:
+                        if declined:
+                            records.append(self._error_record(call=call, message=error_message))
+                        else:
+                            record = self._execute(call)
+                            declined = record.approval == "dame"
+                            records.append(record)
                     messages.append(_tool_results(records))
+                if declined:
+                    stop = "dame"
 
             step = _step_record(
                 session_id, turn, steps_before + steps, sent, response, appended, records
@@ -245,6 +259,16 @@ class Agent:
                 call, 'error: the bash tool needs a "command" string, for example {"command": "ls"}'
             )
 
+        approval = None
+        if self.approve is not None:
+            if is_read_only(command):
+                approval = "auto"
+            else:
+                decision = self.approve(command)
+                if not decision.approved:
+                    return self._declined_record(call, command, decision.note)
+                approval = "keyi"
+
         result = self.run_command(command, self.cwd)
         return ToolRecord(
             tool_call_id=call.id,
@@ -257,6 +281,27 @@ class Agent:
             truncated_chars=result.truncated_chars,
             started_ns=result.started_ns,
             ended_ns=result.ended_ns,
+            approval=approval,
+        )
+
+    def _declined_record(self, call: ToolCall, command: str, note: str | None) -> ToolRecord:
+        """A ToolRecord for a command the user declined. Nothing ran, so start and end match."""
+        observation = "The user declined this command."
+        if note:
+            observation += f" Their note: {note}"
+        now = self.clock()
+        return ToolRecord(
+            tool_call_id=call.id,
+            tool_name=call.name,
+            command=command,
+            observation=observation,
+            is_error=True,
+            exit_code=None,
+            timed_out=False,
+            truncated_chars=0,
+            started_ns=now,
+            ended_ns=now,
+            approval="dame",
         )
 
     def _error_record(self, call: ToolCall, message: str) -> ToolRecord:
