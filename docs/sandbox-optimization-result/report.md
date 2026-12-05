@@ -79,7 +79,7 @@ Across all 120 commands per runner, the median command took 3.7 ms on the host, 
 - **No `git` or compiler.** Under Seatbelt, Xcode's `/usr/bin` shims (`git`, `g++`) print an xcrun cache error and run slower, because `HOME` is the session temp folder: about +56 ms for `git` and +100 ms for `g++`, measured separately for PR 2. This task can't show that, because the image has no `git`.
 - **Different resource limits.** The Docker runner sets `--cpus 1 --memory 1g`; Seatbelt has no limits. `pytest` on a 41-line repo barely uses the CPU, but a heavier test suite could widen the gap for reasons other than container start-up.
 - **One machine and a small repo.** Docker Desktop runs containers in a Linux VM, and its start-up time depends on the VM's state. The warm-up run hides the cold-VM case, so the first command after the VM has been idle can be slower than shown here.
-- **Docker is being removed.** `bench.py` imports `run_bash_in_sandbox`, so its Docker runner only works at this commit or earlier.
+- **Docker stays as `--docker`.** `run` and `chat` now run commands on the host by default; `--sandbox` is Seatbelt and `--docker` is the container measured here. `bench.py` calls the runners directly, so it doesn't depend on those flags.
 
 ## Reproduce
 
