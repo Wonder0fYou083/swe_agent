@@ -1,0 +1,10 @@
+{"task":"chunks_off_by_one","passed":true,"stop":"submitted","steps":4,"cost_usd":0.000571895,"wall_time_s":3.9,"trajectory":"2026-12-05 09:26:33.487890+00:00-799cc12fb8324f7b9a177edc262c7206.jsonl"}
+{"task":"discount_two_files","passed":true,"stop":"submitted","steps":4,"cost_usd":0.00076616,"wall_time_s":5.6,"trajectory":"2026-12-05 09:26:37.772329+00:00-466aa862d54f4240a9a7ac61824c4ddd.jsonl"}
+{"task":"inventory_remove_readme","passed":true,"stop":"submitted","steps":4,"cost_usd":0.0009399599999999999,"wall_time_s":6.2,"trajectory":"2026-12-05 09:26:43.626914+00:00-c426cd1b0f744e9f9db37defffb73925.jsonl"}
+{"task":"kelvin_two_files","passed":true,"stop":"submitted","steps":3,"cost_usd":0.00081297,"wall_time_s":5.5,"trajectory":"2026-12-05 09:26:50.095490+00:00-a846a73b76c442cda16c22479c6c194b.jsonl"}
+{"task":"merge_intervals_edges","passed":true,"stop":"submitted","steps":4,"cost_usd":0.000714615,"wall_time_s":6.1,"trajectory":"2026-12-05 09:26:55.855875+00:00-9ffcfd5081f749cc9f2e531a78bfaaf9.jsonl"}
+{"task":"moving_average_off_by_one","passed":true,"stop":"submitted","steps":4,"cost_usd":0.0005885300000000001,"wall_time_s":4.1,"trajectory":"2026-12-05 09:27:02.271566+00:00-4dc6f0d5eebd44e0ab3aa5e99ac1e352.jsonl"}
+{"task":"renamed_import","passed":true,"stop":"submitted","steps":4,"cost_usd":0.00093843,"wall_time_s":5.1,"trajectory":"2026-12-05 09:27:06.656160+00:00-5c94caa6e9a0485a8b500b2d816d1077.jsonl"}
+{"task":"slugify_readme","passed":true,"stop":"submitted","steps":3,"cost_usd":0.000865295,"wall_time_s":5.4,"trajectory":"2026-12-05 09:27:12.033349+00:00-6337d3d25f954b398c228f545152d032.jsonl"}
+{"task":"toy_median","passed":true,"stop":"submitted","steps":4,"cost_usd":0.00062856,"wall_time_s":4.4,"trajectory":"2026-12-05 09:27:17.795898+00:00-96d26cba33a04aafb40f5febf01a37a7.jsonl"}
+{"task":"word_count_edges","passed":true,"stop":"submitted","steps":4,"cost_usd":0.000585515,"wall_time_s":4.1,"trajectory":"2026-12-05 09:27:22.488544+00:00-fed09b81751845fcb8587149835be24f.jsonl"}
