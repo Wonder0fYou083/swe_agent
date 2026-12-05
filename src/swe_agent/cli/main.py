@@ -1,9 +1,13 @@
 """The `swe-agent` command: `run` for one task, `chat` for many in one conversation, or bare
 `swe-agent` for the start page and then chat."""
 
+import functools
 import os
 import subprocess
 import sys
+import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from enum import StrEnum
 from importlib.resources import files
 from pathlib import Path
@@ -12,29 +16,58 @@ from typing import Annotated, NoReturn
 import typer
 
 from swe_agent import __version__
+from swe_agent.cli.approve import TerminalApprover
 from swe_agent.cli.splash import PosixTerminal, run_splash
-from swe_agent.core.agent import Agent, RunResult
+from swe_agent.core.agent import Agent, RunCommand, RunResult
 from swe_agent.models.anthropic import AnthropicModel
 from swe_agent.models.base import Model
 from swe_agent.models.openai import DEFAULT_BASE_URL, OpenAIModel
 from swe_agent.models.pricing import UnknownModelError
 from swe_agent.telemetry.trace import Budgets, StepRecord
-from swe_agent.tools.bash import SANDBOX_IMAGE, run_bash, run_bash_in_sandbox
+from swe_agent.tools.approvals import Approver
+from swe_agent.tools.bash import (
+    DENY_READ_IN_HOME,
+    SANDBOX_EXEC,
+    SANDBOX_IMAGE,
+    run_bash,
+    run_bash_in_sandbox,
+    run_bash_in_seatbelt,
+)
 
 # Prompts live inside the package (src/swe_agent/prompts/), so an installed copy has them
 # too. The file name is also the prompt version recorded in the trace, so the two cannot
 # drift apart.
-SYSTEM_PROMPT = "system_v2"  # the sandbox: Linux, GNU tools, no network, /workspace
-HOST_SYSTEM_PROMPT = "system_v1"  # --no-sandbox: commands run on this Mac, with BSD tools
-# `chat`: the same two, except that a reply ends the turn and the person answers next.
-CHAT_SYSTEM_PROMPT = "chat_v1"
+HOST_SYSTEM_PROMPT = "system_v1"  # the default: commands run on this Mac, with BSD tools
+SEATBELT_SYSTEM_PROMPT = "system_seatbelt_v1"  # --sandbox: this Mac, under Seatbelt
+DOCKER_SYSTEM_PROMPT = "system_v2"  # --docker: Linux, GNU tools, no network, /workspace
+# `chat`: the same three, except that a reply ends the turn and the person answers next.
 CHAT_HOST_SYSTEM_PROMPT = "chat_host_v1"
+CHAT_SEATBELT_SYSTEM_PROMPT = "chat_seatbelt_v1"
+CHAT_DOCKER_SYSTEM_PROMPT = "chat_v1"
 
 SANDBOX_BUILD = f"docker build -t {SANDBOX_IMAGE} -f docker/sandbox.Dockerfile docker/"
 
 # The per-user folder: an optional `env` file with the API key, and `runs/` for trajectories.
 HOME_ENV = "SWE_AGENT_HOME"
 API_KEY = "ANTHROPIC_API_KEY"
+
+
+class Where(StrEnum):
+    """Where each bash command runs."""
+
+    host = "host"  # directly on this machine
+    seatbelt = "seatbelt"  # --sandbox: on this Mac, under sandbox-exec
+    docker = "docker"  # --docker: in a fresh container
+
+
+PROMPTS = {
+    (Where.host, False): HOST_SYSTEM_PROMPT,
+    (Where.seatbelt, False): SEATBELT_SYSTEM_PROMPT,
+    (Where.docker, False): DOCKER_SYSTEM_PROMPT,
+    (Where.host, True): CHAT_HOST_SYSTEM_PROMPT,
+    (Where.seatbelt, True): CHAT_SEATBELT_SYSTEM_PROMPT,
+    (Where.docker, True): CHAT_DOCKER_SYSTEM_PROMPT,
+}
 
 
 class Provider(StrEnum):
@@ -114,14 +147,13 @@ def is_interactive() -> bool:
 
 
 def preflight() -> None:
-    """The checks `run` makes with its defaults, made before the start page, not after it.
+    """The checks `chat` makes with its defaults, made before the start page, not after it.
 
-    The key is looked up without being removed from the environment: `run` reads it later.
+    The key is looked up without being removed from the environment: `chat` reads it later.
+    The defaults run commands on this machine, so there is no sandbox to check.
     """
     if not (os.environ.get(API_KEY) or read_env_file(agent_home() / "env").get(API_KEY)):
         _fail(_missing_key(API_KEY))
-    if problem := sandbox_problem():
-        _fail(f"{problem}. Build the image with `{SANDBOX_BUILD}`, or use `run --no-sandbox`.")
 
 
 # Options `run` and `chat` share. Typer reads each command's signature, so the two commands
@@ -162,8 +194,26 @@ StreamOption = Annotated[
 SandboxOption = Annotated[
     bool,
     typer.Option(
-        help="Run each command in a fresh Docker container: no network, and only --cwd "
-        "is writable. --no-sandbox runs commands directly on this machine."
+        "--sandbox/--no-sandbox",
+        help="Run each command on this Mac under Seatbelt: no network, and only --cwd and a "
+        "temporary folder are writable. Default: commands run directly on this machine.",
+    ),
+]
+DockerOption = Annotated[
+    bool,
+    typer.Option(
+        "--docker",
+        help="Run each command in a fresh Docker container: Linux, no network, and only --cwd "
+        "is writable. Needs the swe-agent-sandbox image.",
+    ),
+]
+YesOption = Annotated[
+    bool,
+    typer.Option(
+        "--yes",
+        "-y",
+        help="Run every command without asking. Default: ask before any command that isn't "
+        "read-only.",
     ),
 ]
 
@@ -184,23 +234,28 @@ def run(
     runs_dir: RunsDirOption = None,
     no_cache: NoCacheOption = False,
     stream: StreamOption = False,
-    sandbox: SandboxOption = True,
+    sandbox: SandboxOption = False,
+    docker: DockerOption = False,
+    yes: YesOption = False,
 ) -> None:
     """Run the agent on the task until it finishes or a budget runs out."""
-    agent = build_agent(
-        cwd=cwd,
-        provider=provider,
-        model=model,
-        base_url=base_url,
-        reasoning_effort=reasoning_effort,
-        budgets=Budgets(max_steps=max_steps, max_cost_usd=max_cost, max_wall_time_s=max_time),
-        runs_dir=runs_dir,
-        no_cache=no_cache,
-        stream=stream,
-        sandbox=sandbox,
-        chat=False,
-    )
-    result = agent.run(task)
+    with session_tmp_dir() as tmp_dir:
+        agent = build_agent(
+            cwd=cwd,
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            reasoning_effort=reasoning_effort,
+            budgets=Budgets(max_steps=max_steps, max_cost_usd=max_cost, max_wall_time_s=max_time),
+            runs_dir=runs_dir,
+            no_cache=no_cache,
+            stream=stream,
+            where=_where(sandbox=sandbox, docker=docker),
+            yes=yes,
+            tmp_dir=tmp_dir,
+            chat=False,
+        )
+        result = agent.run(task)
     typer.echo(format_summary(result))
     raise typer.Exit(code=0 if result.stop == "submitted" else 1)
 
@@ -220,23 +275,61 @@ def chat(
     runs_dir: RunsDirOption = None,
     no_cache: NoCacheOption = False,
     stream: StreamOption = False,
-    sandbox: SandboxOption = True,
+    sandbox: SandboxOption = False,
+    docker: DockerOption = False,
+    yes: YesOption = False,
 ) -> None:
     """Keep one conversation open: each task you type sees every task before it.
 
     The budgets count each turn on its own. exit, quit or Ctrl-D ends the session.
     """
+    with session_tmp_dir() as tmp_dir:
+        code = _chat(
+            cwd=cwd,
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            reasoning_effort=reasoning_effort,
+            budgets=Budgets(max_steps=max_steps, max_cost_usd=max_cost, max_wall_time_s=max_time),
+            runs_dir=runs_dir,
+            no_cache=no_cache,
+            stream=stream,
+            where=_where(sandbox=sandbox, docker=docker),
+            yes=yes,
+            tmp_dir=tmp_dir,
+        )
+    raise typer.Exit(code=code)
+
+
+def _chat(
+    *,
+    cwd: Path,
+    provider: Provider,
+    model: str | None,
+    base_url: str | None,
+    reasoning_effort: str | None,
+    budgets: Budgets,
+    runs_dir: Path | None,
+    no_cache: bool,
+    stream: bool,
+    where: Where,
+    yes: bool,
+    tmp_dir: Path,
+) -> int:
+    """The chat session itself; returns the exit code."""
     agent = build_agent(
         cwd=cwd,
         provider=provider,
         model=model,
         base_url=base_url,
         reasoning_effort=reasoning_effort,
-        budgets=Budgets(max_steps=max_steps, max_cost_usd=max_cost, max_wall_time_s=max_time),
+        budgets=budgets,
         runs_dir=runs_dir,
         no_cache=no_cache,
         stream=stream,
-        sandbox=sandbox,
+        where=where,
+        yes=yes,
+        tmp_dir=tmp_dir,
         chat=True,
     )
     typer.echo(CHAT_HINT)
@@ -251,7 +344,7 @@ def chat(
             code = 130
     if session.turns and session.trajectory is not None:
         typer.echo(f"trajectory: {session.trajectory}")
-    raise typer.Exit(code=code)
+    return code
 
 
 def read_task() -> str | None:
@@ -282,13 +375,16 @@ def build_agent(
     runs_dir: Path | None,
     no_cache: bool,
     stream: bool,
-    sandbox: bool,
+    where: Where,
+    yes: bool,
+    tmp_dir: Path,
     chat: bool,
 ) -> Agent:
     """Everything `run` and `chat` check and build before the first task.
 
-    Exits 1 with a message on a missing key, an unknown model, an unreadable prompt or a
-    sandbox that cannot start. Each step is printed as it ends.
+    Exits 1 with a message on a missing key, an unknown model, an unreadable prompt, a
+    sandbox that cannot start, or no terminal to ask in. Each step is printed as it ends.
+    `tmp_dir` is the session's temporary folder, used by Seatbelt; the caller removes it.
     """
     # Read the keys here, never at import time: CI has no key, and --help must still work.
     keys = {name: read_api_key(name) for name in API_KEYS.values()}
@@ -302,7 +398,7 @@ def build_agent(
     if model is None:
         _fail(f"pass --model: there is no default model for --provider {provider}")
 
-    prompt_version = _prompt_version(sandbox=sandbox, chat=chat)
+    prompt_version = PROMPTS[where, chat]
     try:
         system_prompt = load_system_prompt(prompt_version)
     except OSError as e:
@@ -321,8 +417,19 @@ def build_agent(
     except UnknownModelError:
         _fail(f"no price for model {model!r}; add it to PRICES in models/pricing.py")
 
-    if sandbox and (problem := sandbox_problem()):
-        _fail(f"{problem}. Build the image with `{SANDBOX_BUILD}`, or pass --no-sandbox.")
+    if where is Where.docker and (problem := sandbox_problem()):
+        _fail(f"{problem}. Build the image with `{SANDBOX_BUILD}`, or drop --docker.")
+    if where is Where.seatbelt and (problem := seatbelt_problem()):
+        _fail(f"{problem}. Drop --sandbox to run commands directly on this machine.")
+
+    # Asking needs a person at a terminal. Without one, stop now: not at the first command,
+    # after the model has been paid for a step.
+    if not yes and not is_interactive():
+        _fail(
+            "commands need your approval, but there is no terminal to ask in. "
+            "Pass --yes to run every command without asking."
+        )
+    approve: Approver | None = None if yes else TerminalApprover()
 
     context_window = CONTEXT_WINDOWS.get(model)
     cost_so_far = 0.0
@@ -342,15 +449,53 @@ def build_agent(
         # repository the agent is editing, whichever folder the command starts in.
         trajectory_dir=(runs_dir or agent_home() / "runs").resolve(),
         on_step=print_step,
-        run_command=run_bash_in_sandbox if sandbox else run_bash,
+        run_command=run_command_for(where, tmp_dir),
         context_window=context_window,
+        approve=approve,
     )
 
 
-def _prompt_version(*, sandbox: bool, chat: bool) -> str:
-    if chat:
-        return CHAT_SYSTEM_PROMPT if sandbox else CHAT_HOST_SYSTEM_PROMPT
-    return SYSTEM_PROMPT if sandbox else HOST_SYSTEM_PROMPT
+def _where(*, sandbox: bool, docker: bool) -> Where:
+    if sandbox and docker:
+        _fail("pass --sandbox or --docker, not both")
+    if sandbox:
+        return Where.seatbelt
+    return Where.docker if docker else Where.host
+
+
+@contextmanager
+def session_tmp_dir() -> Generator[Path]:
+    """A temporary folder for one run or chat session, removed at the end.
+
+    Under Seatbelt it is the only writable place besides --cwd, and HOME and TMPDIR point
+    at it. Resolved, because Seatbelt matches real paths (/var is really /private/var).
+    """
+    with tempfile.TemporaryDirectory(prefix="swe-agent-") as tmp:
+        yield Path(tmp).resolve()
+
+
+def run_command_for(where: Where, tmp_dir: Path) -> RunCommand:
+    """The function that runs each bash command."""
+    if where is Where.docker:
+        return run_bash_in_sandbox
+    if where is Where.seatbelt:
+        return functools.partial(run_bash_in_seatbelt, tmp_dir=tmp_dir, deny_read=deny_read())
+    return run_bash
+
+
+def deny_read() -> list[Path]:
+    """The secrets no command may read under Seatbelt: a few folders in the home, and the
+    agent's own env file, which can hold the API key."""
+    return [Path.home() / name for name in DENY_READ_IN_HOME] + [agent_home() / "env"]
+
+
+def seatbelt_problem() -> str | None:
+    """Why --sandbox cannot start on this machine, or None when it can."""
+    if sys.platform != "darwin":
+        return "--sandbox needs macOS: it runs commands under Seatbelt (sandbox-exec)"
+    if not Path(SANDBOX_EXEC).exists():
+        return f"--sandbox needs {SANDBOX_EXEC}, and it is missing"
+    return None
 
 
 def build_model(
@@ -377,7 +522,7 @@ def build_model(
 
 
 def sandbox_problem() -> str | None:
-    """Why the sandbox cannot start on this machine, or None when it can.
+    """Why --docker cannot start on this machine, or None when it can.
 
     One `docker image inspect` answers both questions: it fails when the daemon is down and
     when the image was never built. Checked once before the first model call, because the
@@ -392,17 +537,17 @@ def sandbox_problem() -> str | None:
             check=False,
         )
     except FileNotFoundError:
-        return "the sandbox needs Docker, and the docker command is not installed"
+        return "--docker needs Docker, and the docker command is not installed"
     except subprocess.TimeoutExpired:
-        return "the sandbox needs Docker, and the Docker daemon did not answer within 15 s"
+        return "--docker needs Docker, and the Docker daemon did not answer within 15 s"
     if probe.returncode != 0:
         lines = probe.stderr.strip().splitlines()
         detail = lines[0] if lines else f"exit code {probe.returncode}"
-        return f"the sandbox needs Docker and the {SANDBOX_IMAGE} image ({detail})"
+        return f"--docker needs Docker and the {SANDBOX_IMAGE} image ({detail})"
     return None
 
 
-def load_system_prompt(name: str = SYSTEM_PROMPT) -> str:
+def load_system_prompt(name: str = HOST_SYSTEM_PROMPT) -> str:
     """The text of the packaged prompts/<name>.md."""
     return files("swe_agent").joinpath("prompts", f"{name}.md").read_text(encoding="utf-8")
 
