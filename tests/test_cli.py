@@ -891,6 +891,48 @@ def test_at_a_terminal_the_cli_asks(tmp_path: Path, fake_agent: type[_FakeAgent]
     assert isinstance(kwargs["approve"], TerminalApprover)
 
 
+@pytest.fixture
+def sandboxes_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seatbelt and the Docker image both pass their checks, on any machine."""
+    monkeypatch.setattr("swe_agent.cli.main.seatbelt_problem", lambda: None)
+    monkeypatch.setattr("swe_agent.cli.main.sandbox_problem", lambda: None)
+
+
+@pytest.mark.usefixtures("sandboxes_ready")
+@pytest.mark.parametrize("flag", ["--sandbox", "--docker"])
+def test_a_sandbox_runs_without_asking_even_without_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_agent: type[_FakeAgent], flag: str
+) -> None:
+    monkeypatch.setattr("swe_agent.cli.main.is_interactive", lambda: False)
+
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path), flag])
+
+    assert result.exit_code == 0, result.output
+    [kwargs] = fake_agent.built
+    assert kwargs["approve"] is None
+
+
+@pytest.mark.usefixtures("sandboxes_ready")
+@pytest.mark.parametrize("flag", ["--sandbox", "--docker"])
+def test_a_sandboxed_chat_does_not_ask(
+    tmp_path: Path, fake_agent: type[_FakeAgent], flag: str
+) -> None:
+    args = ["chat", "--cwd", str(tmp_path), "--runs-dir", str(tmp_path / "runs"), flag]
+    result = CliRunner().invoke(app, args, input="exit\n")
+
+    assert result.exit_code == 0, result.output
+    [kwargs] = fake_agent.built
+    assert kwargs["approve"] is None
+
+
+def test_no_sandbox_still_asks(tmp_path: Path, fake_agent: type[_FakeAgent]) -> None:
+    result = CliRunner().invoke(app, ["run", "x", "--cwd", str(tmp_path), "--no-sandbox"])
+
+    assert result.exit_code == 0, result.output
+    [kwargs] = fake_agent.built
+    assert isinstance(kwargs["approve"], TerminalApprover)
+
+
 def test_sandbox_and_docker_together_is_an_error(
     tmp_path: Path, fake_agent: type[_FakeAgent]
 ) -> None:
