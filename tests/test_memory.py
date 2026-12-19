@@ -1,10 +1,3 @@
-"""Phase 6, PR 1: load AGENTS.md and the memory index. Copy to tests/test_memory.py.
-
-Every test uses pytest's tmp_path as the agent's home and as the projects: nothing reads the
-real ~/.swe-agent, and nothing calls a model. The tests marked `needs_git` make small local
-git repos, with the user's git config turned off; they skip when git is not installed.
-"""
-
 import os
 import shutil
 import subprocess
