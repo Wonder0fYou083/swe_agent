@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="1530" viewBox="0 0 680 1530" role="img">
+<title>swe_agent memory data flow after Phase 6</title>
+<desc>Top: inside load_memory. instruction_files lists AGENTS.md paths from / down to the start folder; project_root, project_slug and memory_dir find the project's MEMORY.md. Every path goes through read_if_present, which raises UnsafeFileError for a path on the sandbox's deny list. AGENTS.md text becomes labelled sections; the index goes through cut_index and quote. The sections are joined into a MemoryBlock for the system prompt. Bottom: across sessions. Session start loads memory into the system prompt; during the session the agent reads a note with cat and writes notes into the memory folder, which Seatbelt allows for that folder only; the next session start loads it again.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+.th{font-size:14px;font-weight:500;fill:#1F1F1F}
+.ts{font-size:12px;fill:#5E5E5E}
+.bg{fill:#FFFFFF}
+.box{fill:#F7F7F5;stroke:#B3B3B3;stroke-width:.5}
+.purple{fill:#EEEDFE;stroke:#534AB7;stroke-width:.5}
+.purple-h{fill:#3C3489}
+.purple-s{fill:#534AB7}
+.red{fill:#FCEBEB;stroke:#A32D2D;stroke-width:.5;stroke-dasharray:4 3}
+.red-h{fill:#791F1F}
+.red-s{fill:#A32D2D}
+.arr{stroke:#878787;stroke-width:1.5;fill:none}
+.arr-red{stroke:#E24B4A;stroke-width:1.5;fill:none;stroke-dasharray:4 3}
+@media (prefers-color-scheme:dark){
+.th{fill:#E8E8E6}
+.ts{fill:#B3B3B3}
+.bg{fill:#1F1F1E}
+.box{fill:#2A2A28;stroke:#5E5E5E}
+.purple{fill:#3C3489;stroke:#AFA9EC}
+.purple-h{fill:#CECBF6}
+.purple-s{fill:#AFA9EC}
+.red{fill:#791F1F;stroke:#F09595}
+.red-h{fill:#F7C1C1}
+.red-s{fill:#F09595}
+}
+</style>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+<path d="M2 1L8 5L2 9" fill="none" stroke="#878787" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+<marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+<path d="M2 1L8 5L2 9" fill="none" stroke="#E24B4A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+</defs>
+<rect class="bg" x="0" y="0" width="680" height="1530"/>
+
+<text class="th" x="40" y="40">Inside load_memory, once per session</text>
+
+<rect class="box" x="160" y="70" width="360" height="56" rx="8"/>
+<text class="th" x="340" y="88" text-anchor="middle" dominant-baseline="central">load_memory(home, cwd, deny_read)</text>
+<text class="ts" x="340" y="108" text-anchor="middle" dominant-baseline="central">Runs once, at session start</text>
+<path class="arr" d="M250 126L250 148L180 148L180 168" marker-end="url(#arrow)"/>
+<path class="arr" d="M430 126L430 148L500 148L500 168" marker-end="url(#arrow)"/>
+
+<rect class="purple" x="60" y="170" width="240" height="56" rx="8"/>
+<text class="th purple-h" x="180" y="188" text-anchor="middle" dominant-baseline="central">instruction_files</text>
+<text class="ts purple-s" x="180" y="208" text-anchor="middle" dominant-baseline="central">Paths from / down to cwd</text>
+
+<rect class="purple" x="380" y="170" width="240" height="56" rx="8"/>
+<text class="th purple-h" x="500" y="188" text-anchor="middle" dominant-baseline="central">project_root</text>
+<text class="ts purple-s" x="500" y="208" text-anchor="middle" dominant-baseline="central">git rev-parse, else cwd</text>
+<path class="arr" d="M500 226L500 258" marker-end="url(#arrow)"/>
+
+<rect class="purple" x="380" y="260" width="240" height="56" rx="8"/>
+<text class="th purple-h" x="500" y="278" text-anchor="middle" dominant-baseline="central">project_slug, memory_dir</text>
+<text class="ts purple-s" x="500" y="298" text-anchor="middle" dominant-baseline="central">home/projects/&lt;slug&gt;/memory</text>
+
+<path class="arr" d="M180 226L180 330L250 330L250 348" marker-end="url(#arrow)"/>
+<path class="arr" d="M500 316L500 330L400 330L400 348" marker-end="url(#arrow)"/>
+
+<rect class="purple" x="200" y="350" width="240" height="56" rx="8"/>
+<text class="th purple-h" x="320" y="368" text-anchor="middle" dominant-baseline="central">read_if_present</text>
+<text class="ts purple-s" x="320" y="388" text-anchor="middle" dominant-baseline="central">Resolve, deny check, read</text>
+<path class="arr-red" d="M440 378L478 378" marker-end="url(#arrow-red)"/>
+
+<rect class="red" x="480" y="350" width="160" height="56" rx="8"/>
+<text class="th red-h" x="560" y="368" text-anchor="middle" dominant-baseline="central">UnsafeFileError</text>
+<text class="ts red-s" x="560" y="388" text-anchor="middle" dominant-baseline="central">Deny list: stop</text>
+
+<path class="arr" d="M260 406L260 428L180 428L180 448" marker-end="url(#arrow)"/>
+<path class="arr" d="M380 406L380 428L500 428L500 448" marker-end="url(#arrow)"/>
+
+<rect class="box" x="60" y="450" width="240" height="56" rx="8"/>
+<text class="th" x="180" y="468" text-anchor="middle" dominant-baseline="central">Instruction sections</text>
+<text class="ts" x="180" y="488" text-anchor="middle" dominant-baseline="central">User or project label</text>
+
+<rect class="purple" x="380" y="450" width="240" height="56" rx="8"/>
+<text class="th purple-h" x="500" y="468" text-anchor="middle" dominant-baseline="central">cut_index</text>
+<text class="ts purple-s" x="500" y="488" text-anchor="middle" dominant-baseline="central">200 lines, 25,000 bytes</text>
+<path class="arr" d="M500 506L500 538" marker-end="url(#arrow)"/>
+
+<rect class="purple" x="380" y="540" width="240" height="56" rx="8"/>
+<text class="th purple-h" x="500" y="558" text-anchor="middle" dominant-baseline="central">quote</text>
+<text class="ts purple-s" x="500" y="578" text-anchor="middle" dominant-baseline="central">"&gt; " before every line</text>
+<path class="arr" d="M500 596L500 628" marker-end="url(#arrow)"/>
+
+<rect class="box" x="380" y="630" width="240" height="56" rx="8"/>
+<text class="th" x="500" y="648" text-anchor="middle" dominant-baseline="central">Index section</text>
+<text class="ts" x="500" y="668" text-anchor="middle" dominant-baseline="central">Note, quoted lines, cut note</text>
+
+<path class="arr" d="M180 506L180 758L198 758" marker-end="url(#arrow)"/>
+<path class="arr" d="M500 686L500 708L400 708L400 728" marker-end="url(#arrow)"/>
+
+<rect class="box" x="200" y="730" width="280" height="56" rx="8"/>
+<text class="th" x="340" y="748" text-anchor="middle" dominant-baseline="central">Join with blank lines</text>
+<text class="ts" x="340" y="768" text-anchor="middle" dominant-baseline="central">Instructions first, index last</text>
+<path class="arr" d="M340 786L340 828" marker-end="url(#arrow)"/>
+
+<rect class="box" x="200" y="830" width="280" height="56" rx="8"/>
+<text class="th" x="340" y="848" text-anchor="middle" dominant-baseline="central">MemoryBlock(text, files)</text>
+<text class="ts" x="340" y="868" text-anchor="middle" dominant-baseline="central">Text, plus the files used</text>
+<path class="arr" d="M340 886L340 928" marker-end="url(#arrow)"/>
+
+<rect class="box" x="200" y="930" width="280" height="56" rx="8"/>
+<text class="th" x="340" y="948" text-anchor="middle" dominant-baseline="central">System prompt</text>
+<text class="ts" x="340" y="968" text-anchor="middle" dominant-baseline="central">Built once, cached all session</text>
+
+<text class="th" x="40" y="1040">Across sessions</text>
+
+<rect class="box" x="60" y="1070" width="320" height="56" rx="8"/>
+<text class="th" x="220" y="1088" text-anchor="middle" dominant-baseline="central">Session start, in cli/</text>
+<text class="ts" x="220" y="1108" text-anchor="middle" dominant-baseline="central">ensure_memory_dir, load_memory</text>
+
+<rect class="box" x="410" y="1070" width="220" height="56" rx="8"/>
+<text class="th" x="520" y="1088" text-anchor="middle" dominant-baseline="central">AGENTS.md files</text>
+<text class="ts" x="520" y="1108" text-anchor="middle" dominant-baseline="central">You write; read in full</text>
+<path class="arr" d="M410 1098L382 1098" marker-end="url(#arrow)"/>
+<path class="arr" d="M220 1126L220 1158" marker-end="url(#arrow)"/>
+
+<rect class="box" x="60" y="1160" width="320" height="56" rx="8"/>
+<text class="th" x="220" y="1178" text-anchor="middle" dominant-baseline="central">System prompt</text>
+<text class="ts" x="220" y="1198" text-anchor="middle" dominant-baseline="central">Instructions, then the quoted index</text>
+<path class="arr" d="M220 1216L220 1248" marker-end="url(#arrow)"/>
+
+<rect class="purple" x="60" y="1250" width="320" height="56" rx="8"/>
+<text class="th purple-h" x="220" y="1268" text-anchor="middle" dominant-baseline="central">Agent loop</text>
+<text class="ts purple-s" x="220" y="1288" text-anchor="middle" dominant-baseline="central">One tool: bash</text>
+
+<path class="arr" d="M170 1368L170 1308" marker-end="url(#arrow)"/>
+<text class="ts" x="160" y="1338" text-anchor="end" dominant-baseline="central">cat a note</text>
+<path class="arr" d="M270 1308L270 1368" marker-end="url(#arrow)"/>
+<text class="ts" x="280" y="1338" dominant-baseline="central">write a note</text>
+
+<rect class="box" x="410" y="1310" width="220" height="56" rx="8"/>
+<text class="th" x="520" y="1328" text-anchor="middle" dominant-baseline="central">Seatbelt write rule</text>
+<text class="ts" x="520" y="1348" text-anchor="middle" dominant-baseline="central">This memory folder only</text>
+
+<rect class="box" x="60" y="1370" width="320" height="56" rx="8"/>
+<text class="th" x="220" y="1388" text-anchor="middle" dominant-baseline="central">Memory folder</text>
+<text class="ts" x="220" y="1408" text-anchor="middle" dominant-baseline="central">MEMORY.md, one file per note</text>
+
+<text class="ts" x="220" y="1454" text-anchor="middle">↻ The next session start loads it again</text>
+
+<rect class="purple" x="58" y="1488" width="12" height="12" rx="2"/>
+<text class="ts" x="78" y="1494" dominant-baseline="central">Code that runs</text>
+<rect class="box" x="220" y="1488" width="12" height="12" rx="2"/>
+<text class="ts" x="240" y="1494" dominant-baseline="central">Data and files</text>
+<rect class="red" x="380" y="1488" width="12" height="12" rx="2"/>
+<text class="ts" x="400" y="1494" dominant-baseline="central">Error: the session stops</text>
+</svg>
