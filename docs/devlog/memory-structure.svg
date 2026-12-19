@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="590" viewBox="0 0 680 590" role="img">
+<title>swe_agent memory structure after Phase 6</title>
+<desc>Two containers: the agent home folder with your AGENTS.md, the env secret and the per-project memory folder holding MEMORY.md and memory files; and the git repo with AGENTS.md at the root and in the start folder. Both feed a system prompt built once at session start from your AGENTS.md, every project AGENTS.md top-down, and the quoted MEMORY.md index.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+.th{font-size:14px;font-weight:500;fill:#1F1F1F}
+.ts{font-size:12px;fill:#5E5E5E}
+.bg{fill:#FFFFFF}
+.box{fill:#F7F7F5;stroke:#B3B3B3;stroke-width:.5}
+.dash{fill:none;stroke:#B3B3B3;stroke-width:.5;stroke-dasharray:4 3}
+.teal{fill:#E1F5EE;stroke:#0F6E56;stroke-width:.5}
+.teal-h{fill:#085041}
+.teal-s{fill:#0F6E56}
+.gray{fill:#EFEFEF;stroke:#5E5E5E;stroke-width:.5}
+.gray-h{fill:#444444}
+.gray-s{fill:#5E5E5E}
+.coral{fill:#FAECE7;stroke:#993C1D;stroke-width:.5}
+.coral-h{fill:#712B13}
+.coral-s{fill:#993C1D}
+.arr{stroke:#878787;stroke-width:1.5;fill:none}
+@media (prefers-color-scheme:dark){
+.th{fill:#E8E8E6}
+.ts{fill:#B3B3B3}
+.bg{fill:#1F1F1E}
+.box{fill:#2A2A28;stroke:#5E5E5E}
+.dash{stroke:#5E5E5E}
+.teal{fill:#085041;stroke:#5DCAA5}
+.teal-h{fill:#9FE1CB}
+.teal-s{fill:#5DCAA5}
+.gray{fill:#444444;stroke:#B3B3B3}
+.gray-h{fill:#D1D1D1}
+.gray-s{fill:#B3B3B3}
+.coral{fill:#712B13;stroke:#F0997B}
+.coral-h{fill:#F5C4B3}
+.coral-s{fill:#F0997B}
+}
+</style>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+<path d="M2 1L8 5L2 9" fill="none" stroke="#878787" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+</defs>
+<rect class="bg" x="0" y="0" width="680" height="590"/>
+
+<rect class="box" x="40" y="30" width="290" height="330" rx="16"/>
+<text class="th" x="60" y="58">~/.swe-agent</text>
+<text class="ts" x="60" y="76">Agent home</text>
+<rect class="teal" x="60" y="92" width="250" height="52" rx="8"/>
+<text class="th teal-h" x="185" y="110" text-anchor="middle" dominant-baseline="central">AGENTS.md</text>
+<text class="ts teal-s" x="185" y="128" text-anchor="middle" dominant-baseline="central">Your notes, every project</text>
+<rect class="coral" x="60" y="156" width="250" height="52" rx="8"/>
+<text class="th coral-h" x="185" y="174" text-anchor="middle" dominant-baseline="central">env</text>
+<text class="ts coral-s" x="185" y="192" text-anchor="middle" dominant-baseline="central">API key, never loaded</text>
+<rect class="dash" x="60" y="220" width="250" height="124" rx="8"/>
+<text class="th" x="76" y="242">projects/&lt;slug&gt;/memory/</text>
+<text class="ts" x="76" y="260">One per git repo</text>
+<rect class="teal" x="76" y="272" width="105" height="56" rx="8"/>
+<text class="th teal-h" x="128" y="291" text-anchor="middle" dominant-baseline="central">MEMORY.md</text>
+<text class="ts teal-s" x="128" y="310" text-anchor="middle" dominant-baseline="central">The index</text>
+<rect class="gray" x="193" y="272" width="105" height="56" rx="8"/>
+<text class="th gray-h" x="245" y="291" text-anchor="middle" dominant-baseline="central">build.md</text>
+<text class="ts gray-s" x="245" y="310" text-anchor="middle" dominant-baseline="central">Read with cat</text>
+
+<rect class="box" x="350" y="30" width="290" height="330" rx="16"/>
+<text class="th" x="370" y="58">Git repo</text>
+<text class="ts" x="370" y="76">Main checkout</text>
+<rect class="teal" x="370" y="92" width="250" height="52" rx="8"/>
+<text class="th teal-h" x="495" y="110" text-anchor="middle" dominant-baseline="central">AGENTS.md</text>
+<text class="ts teal-s" x="495" y="128" text-anchor="middle" dominant-baseline="central">Project instructions</text>
+<rect class="dash" x="370" y="156" width="250" height="124" rx="8"/>
+<text class="th" x="386" y="178">src/</text>
+<text class="ts" x="386" y="196">Where the session starts</text>
+<rect class="teal" x="386" y="208" width="218" height="56" rx="8"/>
+<text class="th teal-h" x="495" y="227" text-anchor="middle" dominant-baseline="central">AGENTS.md</text>
+<text class="ts teal-s" x="495" y="246" text-anchor="middle" dominant-baseline="central">Loads after the root one</text>
+<rect class="gray" x="370" y="292" width="250" height="52" rx="8"/>
+<text class="th gray-h" x="495" y="310" text-anchor="middle" dominant-baseline="central">Worktrees, subfolders</text>
+<text class="ts gray-s" x="495" y="328" text-anchor="middle" dominant-baseline="central">Share one memory folder</text>
+
+<line class="arr" x1="185" y1="360" x2="185" y2="406" marker-end="url(#arrow)"/>
+<line class="arr" x1="495" y1="360" x2="495" y2="406" marker-end="url(#arrow)"/>
+
+<rect class="teal" x="40" y="410" width="600" height="112" rx="12"/>
+<text class="th teal-h" x="340" y="436" text-anchor="middle" dominant-baseline="central">System prompt, built once at session start</text>
+<text class="ts teal-s" x="64" y="462" dominant-baseline="central">1. ~/.swe-agent/AGENTS.md (yours)</text>
+<text class="ts teal-s" x="64" y="482" dominant-baseline="central">2. Every AGENTS.md from the top folder down to the start folder</text>
+<text class="ts teal-s" x="64" y="502" dominant-baseline="central">3. MEMORY.md, quoted with "&gt; ", first 200 lines or 25,000 bytes</text>
+
+<rect class="teal" x="58" y="548" width="12" height="12" rx="2"/>
+<text class="ts" x="78" y="554" dominant-baseline="central">Loaded at session start</text>
+<rect class="gray" x="260" y="548" width="12" height="12" rx="2"/>
+<text class="ts" x="280" y="554" dominant-baseline="central">Stays on disk</text>
+<rect class="coral" x="430" y="548" width="12" height="12" rx="2"/>
+<text class="ts" x="450" y="554" dominant-baseline="central">Secret, never read</text>
+</svg>
