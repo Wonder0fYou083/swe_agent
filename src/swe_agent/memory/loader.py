@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from swe_agent.memory.types import MemoryBlock, UnsafeFileError
+from swe_agent.tools.files import is_denied
 
 AGENTS_FILE = "AGENTS.md"
 INDEX_FILE = "MEMORY.md"
@@ -137,10 +138,8 @@ def read_if_present(path: Path, deny_read: Sequence[Path]) -> str | None:
     if not path.exists():
         return None
 
-    target = path.resolve()
-    for denied in deny_read:
-        if target.is_relative_to(denied.resolve()):
-            raise UnsafeFileError(f"{path} leads into {denied}, which the sandbox keeps secret")
+    if is_denied(path, deny_read):
+        raise UnsafeFileError(f"{path} leads to a file the sandbox keeps secret")
 
     text = path.read_text(encoding="utf-8")
     return text if text.strip() else None
