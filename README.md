@@ -4,19 +4,54 @@ A SWE agent built from scratch, with no agent framework.
 
 > Not affiliated with Princeton's [SWE-agent](https://github.com/SWE-agent/SWE-agent).
 
-## Current Status (updated on 12/05/2026)
+![swe_agent's structure](docs/architecture.svg)
 
-**Update (12/05/2026):** I optimized sandbox mechanisms. It's now about 3× faster on a task, and about 11× less time spent in the sandbox per command. Here's the report [Sandbox optimization result](docs/sandbox-optimization-result/report.md). How I did it: Instead of a brand new docker container for every single command, where there's nothing (like g++/gcc) other than the files under current directory, I used macOS's Seatbelt instead. For the seatbelt profile I used "deny default" first and add allowed rules one by one later. The reason for that is macOS's kernal mechanisms (mach-messgae calls background services outside the sandbox).
+## What I built
 
-**Update (12/05/2026):** I added human-in-the-loop function to my agent, just like what claude code does.
-For risky commands, like ones that write files, ask for user's approval first. Risky commands are detected by hard coded.
+### Sandbox
+
+I optimized sandbox mechanisms. It's now about 3× faster on a task, and about 11× less time spent in the sandbox per command. Here's the report [Sandbox optimization result](docs/sandbox-optimization-result/report.md). How I did it: Instead of a brand new docker container for every single command, where there's nothing (like g++/gcc) other than the files under current directory, I used macOS's Seatbelt instead. For the seatbelt profile I used "deny default" first and add allowed rules one by one later. The reason for that is macOS's kernal mechanisms (mach-messgae calls background services outside the sandbox).
+
+I added a docker container for each bash command run: a fresh Docker container with no network, CPU, memory, process and time limits, and only the repository writable. Tests show that escape attempts fail cleanly: writing outside the workspace, reaching the network, a fork bomb, using too much memory, reading host secrets.
+
+### Human in the loop
+
+I added human-in-the-loop function to my agent, just like what claude code does.
+For risky commands, like ones that write files, ask for user's approval first.
 Regular expression is used to detect commands that are risky
 
-**Update (11/27/2026):** I enabled multiple user-agent turns in one session. For each turn,
+### Memory
+
+Memory follows Claude Code's design: plain Markdown files that the agent reads at session start and writes with its own tools.
+
+![swe_agent's memory structure](docs/devlog/memory-structure.svg)
+
+At session start, the system prompt gets, in this order:
+
+1. `~/.swe-agent/AGENTS.md`: the general AGENTS.md, effective for all sessions.
+2. Every `AGENTS.md` from the top folder down to the start folder, so a subfolder's file loads after the repo root's.
+3. The project's memory index, `~/.swe-agent/projects/<slug>/memory/MEMORY.md`: its first 200 lines or 25,000 bytes, quoted with `> `.
+
+Projects are isolated from one another: each git repo gets its own memory folder, shared by its worktrees and subfolders. Only the index is loaded, and the agent reads a memory file with `cat` when it needs one. To save a memory, the agent writes one Markdown file and adds a line for it to `MEMORY.md`, using the `write` and `edit` tools. `--no-memory` turns all of it off.
+
+`write` and `edit` run in swe_agent's own process, outside the sandbox, so they have their own path check. Only the repo and the memory folder are writable, the secrets that Seatbelt hides (such as the API key in `~/.swe-agent/env`) stay off limits, and symlinks are refused. A memory write never asks. On the host, a repo write shows its diff and asks first. Under `--docker`, `bash` is the only tool.
+
+### Evaluation
+
+I ran a harness evaluation on my agent by letting claude create 10 tests and record the results.
+[Evaluation results](evals/results); [Evaluation tasks](evals/tasks), and live tests can be run with
+
+```bash
+python3 evals/run.py
+```
+
+### Sessions and context
+
+I enabled multiple user-agent turns in one session. For each turn,
 all previous turns' chat histories are in the context. There's also a context manager in each step,
 indicating how full is the context window so far. A warning will be raised if context window is 90% full.
 
-**Update (11/13/2026):** I added an interactive GUI. Check it out by running
+I added an interactive GUI. Check it out by running
 
 ```bash
 swe-agent
@@ -24,24 +59,19 @@ swe-agent
 
 from the project folder you wanna work in.
 
-**Update (11/13/2026):** I ran a harness evaluation on my agent by letting claude create 10 tests and record the results.
-[Evaluation results](evals/results); [Evaluation tasks](evals/tasks), and live tests can be run with
+### Models and streaming
 
-```bash
-python3 evals/run.py
-```
-
-**Update (11/13/2026):** I added a docker container for each bash command run: every bash command now runs in a fresh Docker container with no network, CPU, memory, process and time limits, and only the repository writable. Tests show that escape attempts fail cleanly: writing outside the workspace, reaching the network, a fork bomb, using too much memory, reading host secrets.
-
-**Update (11/12/2026):** I added an OpenAi adapter so that my agent
+I added an OpenAi adapter so that my agent
 now supports other models (gpt-6-luna). I also added streaming (`sse.py`) which records TTFT of each step which can be
 tracked in the session's log.
 
-**update (11/09/2026):** A MVP swe agent is finished. I first built a bash tool from scratch,
-which uses python subprocess to run bash command. It starts a new session every time (`start_new_session=True`)
-and there's no sandbox yet. I built a logger to record each session from start to end, which also
+### MVP and live run
+
+A MVP swe agent is finished. I first built a bash tool from scratch,
+which uses python subprocess to run bash command. It starts a new session every time (`start_new_session=True`).
+I built a logger to record each session from start to end, which also
 includes every step, it's type (tool_call, text, etc), and it's token cost. I built raw http request from scratch
-utilizing python httpx (I know it's kinda stupid since I can just use Anthropic(), but it's just for the love of the game).
+utilizing python httpx.
 I unite the message (from and to the Anthropic API) format to my customized types for the agent to read.
 I asked claude to build the cli and then I conducted a live run: the agent is asked to fix a small bug in a toy repo.
 There're two runs: cache and no cache. Each run's log is in docs/live-run.
@@ -100,7 +130,7 @@ CI runs the same lint, type and test commands on every pull request.
 
 - [AGENTS.md](AGENTS.md): instructions for coding agents working on this repo
 - [docs/devlog/](docs/devlog/): what was built in each phase
-- [docs/live-run/](docs/live-run/README.md): one real run, start to finish, with its traces
+- [docs/live-run/](docs/live-run/): one real run, start to finish, with its traces
 
 ## License
 
