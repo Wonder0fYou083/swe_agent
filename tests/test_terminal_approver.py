@@ -2,8 +2,18 @@
 
 import pytest
 
-from swe_agent.cli.approve import NOTE_QUESTION, QUESTION, TerminalApprover, format_command
+from swe_agent.cli.approve import (
+    DIFF_QUESTION,
+    NO_CHANGE,
+    NOTE_QUESTION,
+    QUESTION,
+    TerminalApprover,
+    format_command,
+)
 from swe_agent.tools.approvals import Decision
+
+DIFF = "--- /repo/app.py\n+++ /repo/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+NEW_FILE = "--- /dev/null\n+++ /repo/notes.md\n@@ -0,0 +1 @@\n+hi\n"
 
 
 class Keyboard:
@@ -98,3 +108,43 @@ def test_a_multi_line_command_is_shown_whole() -> None:
     command = "cat > a.py <<'EOF'\nprint(1)\nEOF"
 
     assert format_command(command) == "$ cat > a.py <<'EOF'\n  print(1)\n  EOF"
+
+
+# --- file changes from write and edit: shown as a diff, answered y or n ---
+
+
+@pytest.mark.parametrize("diff", [DIFF, NEW_FILE])
+def test_a_file_change_shows_its_diff_and_asks_to_apply_it(diff: str) -> None:
+    keyboard = Keyboard("y")
+
+    assert _approver(keyboard)(diff) == Decision(approved=True)
+    assert keyboard.shown == [diff.rstrip("\n")]  # no "$ ", no last empty line
+    assert keyboard.questions == [DIFF_QUESTION]
+
+
+def test_no_to_a_file_change_asks_for_a_note() -> None:
+    keyboard = Keyboard("n", "keep x at 1")
+
+    assert _approver(keyboard)(DIFF) == Decision(approved=False, note="keep x at 1")
+    assert keyboard.questions == [DIFF_QUESTION, NOTE_QUESTION]
+
+
+def test_always_is_not_an_answer_to_a_file_change() -> None:
+    keyboard = Keyboard("a", "y", "y")
+    approve = _approver(keyboard)
+
+    assert approve(DIFF) == Decision(approved=True)
+    assert approve(DIFF) == Decision(approved=True)  # asked again: nothing was remembered
+    assert keyboard.questions == [DIFF_QUESTION, DIFF_QUESTION, DIFF_QUESTION]
+
+
+def test_a_write_that_changes_nothing_says_so() -> None:
+    keyboard = Keyboard("y")
+
+    assert _approver(keyboard)("") == Decision(approved=True)
+    assert keyboard.shown == [NO_CHANGE]
+    assert keyboard.questions == [DIFF_QUESTION]
+
+
+def test_ctrl_d_declines_a_file_change() -> None:
+    assert _approver(Keyboard(None))(DIFF) == Decision(approved=False)
