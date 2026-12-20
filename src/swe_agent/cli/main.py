@@ -19,6 +19,8 @@ from swe_agent import __version__
 from swe_agent.cli.approve import TerminalApprover
 from swe_agent.cli.splash import PosixTerminal, run_splash
 from swe_agent.core.agent import Agent, RunCommand, RunResult
+from swe_agent.memory.loader import ensure_memory_dir, load_memory, memory_dir
+from swe_agent.memory.types import UnsafeFileError
 from swe_agent.models.anthropic import AnthropicModel
 from swe_agent.models.base import Model
 from swe_agent.models.openai import DEFAULT_BASE_URL, OpenAIModel
@@ -33,17 +35,23 @@ from swe_agent.tools.bash import (
     run_bash_in_sandbox,
     run_bash_in_seatbelt,
 )
+from swe_agent.tools.files import FileAccess, file_access
 
 # Prompts live inside the package (src/swe_agent/prompts/), so an installed copy has them
 # too. The file name is also the prompt version recorded in the trace, so the two cannot
-# drift apart.
-HOST_SYSTEM_PROMPT = "system_v1"  # the default: commands run on this Mac, with BSD tools
-SEATBELT_SYSTEM_PROMPT = "system_seatbelt_v1"  # --sandbox: this Mac, under Seatbelt
-DOCKER_SYSTEM_PROMPT = "system_v2"  # --docker: Linux, GNU tools, no network, /workspace
+# drift apart. The v1 host and Seatbelt prompts (bash only) stay for the evals.
+HOST_SYSTEM_PROMPT = "system_host_v2"  # the default: this Mac, BSD tools, bash, write, edit
+SEATBELT_SYSTEM_PROMPT = "system_seatbelt_v2"  # --sandbox: this Mac, under Seatbelt
+DOCKER_SYSTEM_PROMPT = "system_v2"  # --docker: Linux, GNU tools, no network, /workspace, bash
 # `chat`: the same three, except that a reply ends the turn and the person answers next.
-CHAT_HOST_SYSTEM_PROMPT = "chat_host_v1"
-CHAT_SEATBELT_SYSTEM_PROMPT = "chat_seatbelt_v1"
+CHAT_HOST_SYSTEM_PROMPT = "chat_host_v2"
+CHAT_SEATBELT_SYSTEM_PROMPT = "chat_seatbelt_v2"
 CHAT_DOCKER_SYSTEM_PROMPT = "chat_v1"
+# Added after the system prompt when the agent has a memory folder: how to save a memory.
+MEMORY_PROMPT = "memory_v1"
+# Filled in when the prompt is built. str.replace, not str.format: prompts hold braces.
+REPO_TOKEN = "{repo}"
+MEMORY_DIR_TOKEN = "{memory_dir}"
 
 SANDBOX_BUILD = f"docker build -t {SANDBOX_IMAGE} -f docker/sandbox.Dockerfile docker/"
 
@@ -217,6 +225,14 @@ YesOption = Annotated[
         "read-only, unless --sandbox or --docker is on.",
     ),
 ]
+NoMemoryOption = Annotated[
+    bool,
+    typer.Option(
+        "--no-memory",
+        help="Load no AGENTS.md and no memory index, and give the agent no memory folder. "
+        "Default: both are loaded at the start, and the agent can save memories.",
+    ),
+]
 
 
 @app.command()
@@ -238,6 +254,7 @@ def run(
     sandbox: SandboxOption = False,
     docker: DockerOption = False,
     yes: YesOption = False,
+    no_memory: NoMemoryOption = False,
 ) -> None:
     """Run the agent on the task until it finishes or a budget runs out."""
     with session_tmp_dir() as tmp_dir:
@@ -255,6 +272,7 @@ def run(
             yes=yes,
             tmp_dir=tmp_dir,
             chat=False,
+            memory=not no_memory,
         )
         result = agent.run(task)
     typer.echo(format_summary(result))
@@ -279,6 +297,7 @@ def chat(
     sandbox: SandboxOption = False,
     docker: DockerOption = False,
     yes: YesOption = False,
+    no_memory: NoMemoryOption = False,
 ) -> None:
     """Keep one conversation open: each task you type sees every task before it.
 
@@ -298,6 +317,7 @@ def chat(
             where=_where(sandbox=sandbox, docker=docker),
             yes=yes,
             tmp_dir=tmp_dir,
+            memory=not no_memory,
         )
     raise typer.Exit(code=code)
 
@@ -316,6 +336,7 @@ def _chat(
     where: Where,
     yes: bool,
     tmp_dir: Path,
+    memory: bool,
 ) -> int:
     """The chat session itself; returns the exit code."""
     agent = build_agent(
@@ -332,6 +353,7 @@ def _chat(
         yes=yes,
         tmp_dir=tmp_dir,
         chat=True,
+        memory=memory,
     )
     typer.echo(CHAT_HINT)
     code = 0
@@ -380,12 +402,15 @@ def build_agent(
     yes: bool,
     tmp_dir: Path,
     chat: bool,
+    memory: bool,
 ) -> Agent:
     """Everything `run` and `chat` check and build before the first task.
 
     Exits 1 with a message on a missing key, an unknown model, an unreadable prompt, a
-    sandbox that cannot start, or no terminal to ask in. Each step is printed as it ends.
-    `tmp_dir` is the session's temporary folder, used by Seatbelt; the caller removes it.
+    sandbox that cannot start, no terminal to ask in, or memory that can't be loaded safely.
+    Each step is printed as it ends. `tmp_dir` is the session's temporary folder, used by
+    Seatbelt; the caller removes it. With `memory`, AGENTS.md and the memory index go into
+    the system prompt, and the agent gets a memory folder (except under --docker).
     """
     # Read the keys here, never at import time: CI has no key, and --help must still work.
     keys = {name: read_api_key(name) for name in API_KEYS.values()}
@@ -435,6 +460,21 @@ def build_agent(
         )
     approve: Approver | None = TerminalApprover() if ask else None
 
+    # Memory is read and the memory folder made only now, once every check has passed.
+    workspace = cwd.resolve()
+    home = agent_home().resolve()
+    # --docker has no file tools: its commands see the repo as /workspace, and write and edit
+    # need the host path. So it gets no memory folder either, but it still loads memory.
+    writes_files = where is not Where.docker
+    folder = checked_memory_dir(home, workspace) if memory and writes_files else None
+    files: FileAccess | None = file_access(workspace, folder, deny_read()) if writes_files else None
+    system_prompt = full_system_prompt(
+        system_prompt,
+        workspace=workspace,
+        memory_folder=folder,
+        memory=read_memory(home, workspace) if memory else "",
+    )
+
     context_window = CONTEXT_WINDOWS.get(model)
     cost_so_far = 0.0
 
@@ -445,7 +485,7 @@ def build_agent(
 
     return Agent(
         llm,
-        cwd=cwd.resolve(),
+        cwd=workspace,
         system_prompt=system_prompt,
         prompt_version=prompt_version,
         budgets=budgets,
@@ -456,7 +496,61 @@ def build_agent(
         run_command=run_command_for(where, tmp_dir),
         context_window=context_window,
         approve=approve,
+        files=files,
     )
+
+
+def checked_memory_dir(home: Path, cwd: Path) -> Path:
+    """This project's memory folder, made if it's missing. `home` is already resolved.
+
+    Exits 1 if a symlink is on the way from the agent home to the folder. Memory writes never
+    ask, and the file tools take the folder as resolved here: a link from it to the agent
+    home would let them rewrite ~/.swe-agent/AGENTS.md without asking.
+    """
+    folder = memory_dir(home, cwd)
+    if folder.resolve() != folder:
+        _fail(
+            f"the memory folder {folder} leads to {folder.resolve()} through a symlink. "
+            "Remove the link, or pass --no-memory."
+        )
+    try:
+        return ensure_memory_dir(home, cwd)
+    except OSError as e:
+        _fail(f"cannot make the memory folder: {e}")
+
+
+def read_memory(home: Path, cwd: Path) -> str:
+    """The AGENTS.md files and the memory index, as load_memory joins them for the prompt.
+
+    Exits 1 if one leads to a path on the deny list, or can't be read. The message names the
+    file at most, never what is in it.
+    """
+    try:
+        return load_memory(home, cwd, deny_read=deny_read()).text
+    except UnsafeFileError as e:
+        _fail(f"{e}. Remove the link, or pass --no-memory.")
+    except OSError as e:
+        _fail(f"cannot read memory: {e}")
+    except UnicodeDecodeError:
+        _fail("cannot read memory: an AGENTS.md or MEMORY.md is not UTF-8 text")
+
+
+def full_system_prompt(
+    prompt: str, *, workspace: Path, memory_folder: Path | None, memory: str
+) -> str:
+    """The system prompt with the repo's path filled in, then how to save a memory (only
+    with a memory folder), then the memory that was loaded. Built once, at session start, so
+    the cached prefix stays the same for the whole session."""
+    text = prompt.replace(REPO_TOKEN, str(workspace))
+    how_to_save = ""
+    if memory_folder is not None:
+        how_to_save = load_system_prompt(MEMORY_PROMPT).replace(
+            MEMORY_DIR_TOKEN, str(memory_folder)
+        )
+    for section in (how_to_save, memory):
+        if section.strip():
+            text = text.rstrip("\n") + "\n\n" + section.strip() + "\n"
+    return text
 
 
 def _where(*, sandbox: bool, docker: bool) -> Where:
@@ -604,7 +698,7 @@ def format_step(step: StepRecord, cost_so_far: float, *, context_window: int | N
     if not step.appended:
         lines.append(f"(response dropped from history: stop_reason={step.stop_reason})")
     for tool in step.tools:
-        lines.append(f"$ {tool.command}" if tool.command else f"$ ({tool.tool_name})")
+        lines.append(_tool_line(tool.tool_name, tool.command))
         if tool.timed_out:
             lines.append("  timed out")
         elif tool.exit_code is not None:
@@ -671,6 +765,15 @@ def _context(step: StepRecord, window: int | None) -> str:
 def _percent(tokens: int, window: int) -> int:
     """Rounded down, so the header never reads 90% while the warning stays quiet."""
     return tokens * 100 // window
+
+
+def _tool_line(tool_name: str, command: str) -> str:
+    """The line that names a tool call: `$ make test` for a command, `edit /repo/app.py` for
+    the file tools (their command is already the tool and the path), `$ (bash)` when a call
+    could not run and has no command."""
+    if tool_name in ("write", "edit") and command:
+        return command
+    return f"$ {command}" if command else f"$ ({tool_name})"
 
 
 def _output_lines(observation: str) -> list[str]:

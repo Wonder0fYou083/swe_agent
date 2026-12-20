@@ -34,6 +34,17 @@ from swe_agent.telemetry.trace import (
 )
 from swe_agent.tools.approvals import Approver, is_read_only
 from swe_agent.tools.bash import BASH_SPEC, BashResult, format_observation, run_bash
+from swe_agent.tools.files import (
+    EDIT_SPEC,
+    WRITE_SPEC,
+    Change,
+    FileAccess,
+    FileToolError,
+    apply,
+    diff,
+    plan_edit,
+    plan_write,
+)
 
 TraceWriter = Callable[[SessionStart | UserTurn | StepRecord | TurnEnd | SessionEnd], None]
 # run_bash (on the host) or run_bash_in_sandbox (in a container): same signature.
@@ -74,6 +85,7 @@ class Agent:
         run_command: RunCommand = run_bash,
         context_window: int | None = None,
         approve: Approver | None = None,
+        files: FileAccess | None = None,
     ) -> None:
         self.model = model
         self.cwd = cwd
@@ -84,7 +96,10 @@ class Agent:
         self.trajectory_dir = trajectory_dir
         self.on_step = on_step
         self.clock = clock
-        self.tools = [BASH_SPEC]
+        # With `files`, the model may also write and edit files in the repo and the memory
+        # folder. Without it (evals, --docker), bash is the only tool.
+        self.files = files
+        self.tools = [BASH_SPEC] if files is None else [BASH_SPEC, WRITE_SPEC, EDIT_SPEC]
         self.context_window = context_window
         self.approve = approve
 
@@ -249,15 +264,22 @@ class Agent:
 
     def _execute(self, call: ToolCall) -> ToolRecord:
         """Run one tool call and describe it as a ToolRecord."""
+        if call.name in ("write", "edit") and self.files is not None:
+            return self._execute_file(call, self.files)
         if call.name != "bash":
+            names = ", ".join(spec.name for spec in self.tools)
             return self._error_record(
-                call, f"error: unknown tool {call.name!r}; the only tool is bash"
+                call, f"error: unknown tool {call.name!r}; the tools are {names}"
             )
         command = call.arguments.get("command")
         if not isinstance(command, str):
             return self._error_record(
                 call, 'error: the bash tool needs a "command" string, for example {"command": "ls"}'
             )
+        if self.files is not None and (command == "" or command.startswith("--- ")):
+            # The approver gets plain text, and a write's diff starts with "--- " (an unchanged
+            # write's is ""). Such a command would be shown as a file change, not a command.
+            return self._error_record(call, 'error: a command can\'t be empty or start with "--- "')
 
         approval = None
         if self.approve is not None:
@@ -281,6 +303,49 @@ class Agent:
             truncated_chars=result.truncated_chars,
             started_ns=result.started_ns,
             ended_ns=result.ended_ns,
+            approval=approval,
+        )
+
+    def _execute_file(self, call: ToolCall, files: FileAccess) -> ToolRecord:
+        """Run one write or edit call: plan it, ask if it needs asking, then apply it.
+
+        A memory write never asks. A repo write asks with its diff when there is an approver
+        (on the host), and a no ends the turn as it does for bash. Without an approver
+        (--sandbox, --yes) nothing asks, and the approval is recorded as None, as for bash.
+        Every FileToolError, from planning or from applying, goes back to the model.
+        """
+        started = self.clock()
+        try:
+            change = _plan_call(call, files)
+        except FileToolError as e:
+            return self._error_record(call, f"error: {e}")
+        command = f"{call.name} {call.arguments['file_path']}"
+
+        approval = None
+        if self.approve is not None:
+            if change.in_memory:
+                approval = "auto"
+            else:
+                decision = self.approve(diff(change))
+                if not decision.approved:
+                    return self._declined_record(call, command, decision.note)
+                approval = "keyi"
+
+        try:
+            observation, is_error = apply(change), False
+        except FileToolError as e:  # a folder on the way changed while the person read the diff
+            observation, is_error = f"error: {e}", True
+        return ToolRecord(
+            tool_call_id=call.id,
+            tool_name=call.name,
+            command=command,
+            observation=observation,
+            is_error=is_error,
+            exit_code=None,
+            timed_out=False,
+            truncated_chars=0,
+            started_ns=started,
+            ended_ns=self.clock(),
             approval=approval,
         )
 
@@ -457,6 +522,31 @@ def add_user_text(messages: list[Message], text: str) -> None:
 
 def _discard(record: SessionStart | UserTurn | StepRecord | TurnEnd | SessionEnd) -> None:
     """The trace writer when there is no trajectory file."""
+
+
+def _plan_call(call: ToolCall, files: FileAccess) -> Change:
+    """The Change a write or edit call asks for. Writes nothing.
+
+    Raises FileToolError for a missing argument or one of the wrong type, naming the field,
+    and passes on whatever plan_write or plan_edit raises.
+    """
+    file_path = _string_argument(call, "file_path")
+    if call.name == "write":
+        return plan_write(file_path, _string_argument(call, "content"), files)
+    old_string = _string_argument(call, "old_string")
+    new_string = _string_argument(call, "new_string")
+    replace_all = call.arguments.get("replace_all", False)
+    if not isinstance(replace_all, bool):  # "1" or 1 from a model is not a yes
+        raise FileToolError('the edit tool needs "replace_all" as true or false')
+    return plan_edit(file_path, old_string, new_string, files, replace_all=replace_all)
+
+
+def _string_argument(call: ToolCall, field: str) -> str:
+    """The argument `field` of `call`, which must be a string."""
+    value = call.arguments.get(field)
+    if not isinstance(value, str):
+        raise FileToolError(f'the {call.name} tool needs "{field}" as a string')
+    return value
 
 
 def _tool_results(records: list[ToolRecord]) -> Message:

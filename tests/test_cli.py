@@ -259,6 +259,7 @@ def test_run_help_lists_every_option() -> None:
         "--no-sandbox",
         "--docker",
         "--yes",
+        "--no-memory",
     ):
         assert option in text
 
@@ -372,7 +373,8 @@ def test_run_picks_where_commands_run_and_the_matching_prompt(
     [kwargs] = fake_agent.built
     assert kwargs["run_command"] is run_command
     assert kwargs["prompt_version"] == prompt
-    assert kwargs["system_prompt"] == load_system_prompt(prompt)
+    base = load_system_prompt(prompt).replace("{repo}", str(tmp_path.resolve()))
+    assert str(kwargs["system_prompt"]).startswith(base.rstrip("\n"))
 
 
 def test_run_stops_before_the_model_when_the_sandbox_cannot_start(
@@ -459,6 +461,48 @@ def test_format_step_shows_text_commands_and_the_first_lines_of_output() -> None
     assert "line 6" not in text
     assert "  ... 3 more lines\n" in text
     assert "<output>" not in text
+
+
+def test_format_step_names_a_file_tool_call_without_a_dollar_sign() -> None:
+    def record(tool_name: str, command: str, observation: str) -> ToolRecord:
+        return ToolRecord(
+            tool_call_id="call_1",
+            tool_name=tool_name,
+            command=command,
+            observation=observation,
+            is_error=False,
+            exit_code=None,
+            timed_out=False,
+            truncated_chars=0,
+            started_ns=0,
+            ended_ns=0,
+        )
+
+    step = StepRecord(
+        session_id="s",
+        step=1,
+        parent_step=None,
+        request_messages=1,
+        assistant=Message(role="assistant", content=[]),
+        appended=True,
+        stop_reason="tool_use",
+        usage=Usage(),
+        cost_usd=0.0,
+        model_started_ns=0,
+        model_first_token_ns=None,
+        model_ended_ns=0,
+        attempts=1,
+        tools=[
+            record("edit", "edit /repo/app.py", "updated /repo/app.py"),
+            record("write", "", "error: notes.md is not an absolute path"),
+        ],
+    )
+
+    text = format_step(step, 0.0)
+
+    assert "\nedit /repo/app.py\n  updated /repo/app.py\n" in text
+    assert "\n$ (write)\n  error: notes.md is not an absolute path\n" in text
+    assert "$ edit" not in text
 
 
 # --- bare `swe-agent`: the start page
@@ -708,7 +752,8 @@ def test_chat_uses_the_chat_prompts(
     assert result.exit_code == 0, result.output
     [kwargs] = fake_agent.built
     assert kwargs["prompt_version"] == prompt
-    assert kwargs["system_prompt"] == load_system_prompt(prompt)
+    base = load_system_prompt(prompt).replace("{repo}", str(tmp_path.resolve()))
+    assert str(kwargs["system_prompt"]).startswith(base.rstrip("\n"))
 
 
 @pytest.mark.parametrize(
