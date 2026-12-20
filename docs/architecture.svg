@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="650" viewBox="0 0 680 650" role="img">
+<title>swe_agent's structure at v0.6.0</title>
+<desc>You at a terminal start the CLI inside the swe_agent process. The CLI, the memory loader with the prompts, and the eval runner feed the agent loop in core. The loop calls the model adapters, the tools and the telemetry logger. Outside the process: the LLM APIs, a shell process for bash, the trajectory files, and your disk. write and edit reach the disk directly, without the shell.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+.th{font-size:14px;font-weight:500;fill:#1F1F1F}
+.ts{font-size:12px;fill:#5E5E5E}
+.bg{fill:#FFFFFF}
+.box{fill:#F7F7F5;stroke:#B3B3B3;stroke-width:.5}
+.dash{fill:none;stroke:#B3B3B3;stroke-width:.5;stroke-dasharray:6 4}
+.purple{fill:#EEEDFE;stroke:#534AB7;stroke-width:.5}
+.purple-h{fill:#3C3489}
+.purple-s{fill:#534AB7}
+.coral{fill:#FAECE7;stroke:#993C1D;stroke-width:.5}
+.coral-h{fill:#712B13}
+.coral-s{fill:#993C1D}
+.arr{stroke:#878787;stroke-width:1.5;fill:none}
+@media (prefers-color-scheme:dark){
+.th{fill:#E8E8E6}
+.ts{fill:#B3B3B3}
+.bg{fill:#1F1F1E}
+.box{fill:#2A2A28;stroke:#5E5E5E}
+.dash{stroke:#5E5E5E}
+.purple{fill:#3C3489;stroke:#AFA9EC}
+.purple-h{fill:#CECBF6}
+.purple-s{fill:#AFA9EC}
+.coral{fill:#712B13;stroke:#F0997B}
+.coral-h{fill:#F5C4B3}
+.coral-s{fill:#F0997B}
+}
+</style>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+<path d="M2 1L8 5L2 9" fill="none" stroke="#878787" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+</defs>
+<rect class="bg" x="0" y="0" width="680" height="650"/>
+
+<rect class="box" x="60" y="20" width="170" height="44" rx="8"/>
+<text class="th" x="145" y="42" text-anchor="middle" dominant-baseline="central">You, at a terminal</text>
+
+<rect class="dash" x="40" y="84" width="600" height="324" rx="20"/>
+<text class="th" x="620" y="106" text-anchor="end">swe_agent process</text>
+<text class="ts" x="620" y="124" text-anchor="end">Python, no sandbox</text>
+<line class="arr" x1="145" y1="64" x2="145" y2="136" marker-end="url(#arrow)"/>
+
+<rect class="purple" x="60" y="140" width="170" height="56" rx="8"/>
+<text class="th purple-h" x="145" y="158" text-anchor="middle" dominant-baseline="central">cli/: run, chat</text>
+<text class="ts purple-s" x="145" y="178" text-anchor="middle" dominant-baseline="central">builds it, asks you</text>
+<rect class="purple" x="255" y="140" width="170" height="56" rx="8"/>
+<text class="th purple-h" x="340" y="158" text-anchor="middle" dominant-baseline="central">memory/, prompts/</text>
+<text class="ts purple-s" x="340" y="178" text-anchor="middle" dominant-baseline="central">the system prompt</text>
+<rect class="purple" x="450" y="140" width="170" height="56" rx="8"/>
+<text class="th purple-h" x="535" y="158" text-anchor="middle" dominant-baseline="central">evals/: pass rate</text>
+<text class="ts purple-s" x="535" y="178" text-anchor="middle" dominant-baseline="central">own agent, bash only</text>
+
+<line class="arr" x1="145" y1="196" x2="250" y2="232" marker-end="url(#arrow)"/>
+<line class="arr" x1="340" y1="196" x2="340" y2="232" marker-end="url(#arrow)"/>
+<line class="arr" x1="535" y1="196" x2="430" y2="232" marker-end="url(#arrow)"/>
+
+<rect class="purple" x="160" y="236" width="360" height="56" rx="8"/>
+<text class="th purple-h" x="340" y="254" text-anchor="middle" dominant-baseline="central">core/: the agent loop</text>
+<text class="ts purple-s" x="340" y="274" text-anchor="middle" dominant-baseline="central">model call, tools, repeat</text>
+
+<line class="arr" x1="250" y1="292" x2="145" y2="328" marker-end="url(#arrow)"/>
+<line class="arr" x1="340" y1="292" x2="340" y2="328" marker-end="url(#arrow)"/>
+<line class="arr" x1="430" y1="292" x2="535" y2="328" marker-end="url(#arrow)"/>
+
+<rect class="purple" x="60" y="332" width="170" height="56" rx="8"/>
+<text class="th purple-h" x="145" y="350" text-anchor="middle" dominant-baseline="central">models/</text>
+<text class="ts purple-s" x="145" y="370" text-anchor="middle" dominant-baseline="central">one Model interface</text>
+<rect class="purple" x="255" y="332" width="170" height="56" rx="8"/>
+<text class="th purple-h" x="340" y="350" text-anchor="middle" dominant-baseline="central">tools/</text>
+<text class="ts purple-s" x="340" y="370" text-anchor="middle" dominant-baseline="central">bash, write, edit</text>
+<rect class="purple" x="450" y="332" width="170" height="56" rx="8"/>
+<text class="th purple-h" x="535" y="350" text-anchor="middle" dominant-baseline="central">telemetry/</text>
+<text class="ts purple-s" x="535" y="370" text-anchor="middle" dominant-baseline="central">trace of every step</text>
+
+<line class="arr" x1="145" y1="388" x2="145" y2="444" marker-end="url(#arrow)"/>
+<line class="arr" x1="340" y1="388" x2="340" y2="444" marker-end="url(#arrow)"/>
+<line class="arr" x1="535" y1="388" x2="535" y2="444" marker-end="url(#arrow)"/>
+<path class="arr" d="M270 388 L270 418 L242 418 L242 540" marker-end="url(#arrow)"/>
+
+<rect class="coral" x="60" y="448" width="170" height="56" rx="8"/>
+<text class="th coral-h" x="145" y="466" text-anchor="middle" dominant-baseline="central">LLM APIs</text>
+<text class="ts coral-s" x="145" y="486" text-anchor="middle" dominant-baseline="central">Anthropic or OpenAI</text>
+<rect class="coral" x="255" y="448" width="170" height="56" rx="8"/>
+<text class="th coral-h" x="340" y="466" text-anchor="middle" dominant-baseline="central">Shell process</text>
+<text class="ts coral-s" x="340" y="486" text-anchor="middle" dominant-baseline="central">sandboxed or on host</text>
+<rect class="box" x="450" y="448" width="170" height="56" rx="8"/>
+<text class="th" x="535" y="466" text-anchor="middle" dominant-baseline="central">~/.swe-agent/runs/</text>
+<text class="ts" x="535" y="486" text-anchor="middle" dominant-baseline="central">JSONL per session</text>
+
+<line class="arr" x1="340" y1="504" x2="340" y2="540" marker-end="url(#arrow)"/>
+
+<rect class="box" x="60" y="544" width="560" height="56" rx="8"/>
+<text class="th" x="340" y="562" text-anchor="middle" dominant-baseline="central">Your disk</text>
+<text class="ts" x="340" y="582" text-anchor="middle" dominant-baseline="central">the repo, the AGENTS.md files, the memory folder</text>
+
+<rect class="purple" x="60" y="620" width="12" height="12" rx="2"/>
+<text class="ts" x="80" y="626" dominant-baseline="central">swe_agent's own code</text>
+<rect class="coral" x="250" y="620" width="12" height="12" rx="2"/>
+<text class="ts" x="270" y="626" dominant-baseline="central">outside it: an API or a child process</text>
+</svg>
